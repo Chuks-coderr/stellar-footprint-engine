@@ -777,3 +777,74 @@ describe("hedgedSimulate — adaptive request hedging", () => {
     expect(recordHedgedRequestMock).not.toHaveBeenCalledWith("dispatched");
   });
 });
+
+describe("simulateViaRpc — pooled payload guard & stats", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetRpcPool();
+    process.env.TESTNET_RPC_URL = "https://pool-a.example.com";
+  });
+
+  afterEach(() => {
+    resetRpcPool();
+    delete process.env.TESTNET_RPC_URL;
+  });
+
+  it("throws RPC_PAYLOAD_TOO_LARGE when pooled response exceeds RPC_MAX_PAYLOAD_BYTES", async () => {
+    const oversizedPayload = {
+      id: "oversized",
+      latestLedger: 1,
+      results: [{ xdr: "a".repeat(10 * 1024 * 1024 + 1024) }],
+    } as unknown as StellarSdk.rpc.Api.SimulateTransactionResponse;
+
+    (stellarConfig.getRpcServer as jest.Mock).mockReturnValue({
+      simulateTransaction: jest.fn().mockResolvedValue(oversizedPayload),
+      getLedgerEntries: jest.fn(),
+    } as unknown as StellarSdk.rpc.Server);
+
+    const tx = createSampleTx();
+    await expect(simulateViaRpc(tx, "testnet")).rejects.toMatchObject({
+      code: "RPC_PAYLOAD_TOO_LARGE",
+    });
+  });
+
+  it("increments getRpcStats() request count, error count, and latency on pooled calls", async () => {
+    const okResponse = {
+      id: "ok",
+      latestLedger: 100,
+      results: [],
+    } as unknown as StellarSdk.rpc.Api.SimulateTransactionResponse;
+
+    const mockSim = jest
+      .fn()
+      .mockResolvedValueOnce(okResponse)
+      .mockRejectedValue(new Error("boom"));
+
+    (stellarConfig.getRpcServer as jest.Mock).mockReturnValue({
+      simulateTransaction: mockSim,
+      getLedgerEntries: jest.fn(),
+    } as unknown as StellarSdk.rpc.Server);
+
+    const before = getRpcStats().find(
+      (entry) =>
+        entry.network === "testnet" &&
+        entry.url.startsWith("https://pool-a.example.com"),
+    );
+    const prevRequests = before?.requests ?? 0;
+    const prevErrors = before?.errors ?? 0;
+
+    const tx = createSampleTx();
+    await simulateViaRpc(tx, "testnet");
+    await expect(simulateViaRpc(tx, "testnet")).rejects.toThrow("boom");
+
+    const after = getRpcStats().find(
+      (entry) =>
+        entry.network === "testnet" &&
+        entry.url.startsWith("https://pool-a.example.com"),
+    );
+    expect(after).toBeDefined();
+    expect(after!.requests).toBeGreaterThan(prevRequests);
+    expect(after!.errors).toBeGreaterThan(prevErrors);
+    expect(after!.avgLatencyMs).toBeGreaterThanOrEqual(0);
+  });
+});
