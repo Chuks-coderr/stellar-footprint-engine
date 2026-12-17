@@ -887,37 +887,48 @@ export async function fetchTtlInfo(
 
   const selectedUrl = selectRpcEndpoint(network);
   const server = selectedUrl
-    ? new StellarSdk.rpc.Server(selectedUrl)
+    ? getRpcServer(selectedUrl)
     : getRpcServer(network);
 
   try {
+    const keyToOriginalXdr = new Map<string, string>();
     const ledgerKeys = footprintEntries.map((xdr) => {
-      return StellarSdk.xdr.LedgerKey.fromXDR(xdr, "base64");
+      const key = StellarSdk.xdr.LedgerKey.fromXDR(xdr, "base64");
+      keyToOriginalXdr.set(key.toXDR("base64"), xdr);
+      return key;
     });
 
-    const startedAt = Date.now();
-    const response = await server.getLedgerEntries(...ledgerKeys);
-    if (selectedUrl) {
-      recordEndpointResult(network, selectedUrl, Date.now() - startedAt, false);
-    }
     const ttlMap: Record<
       string,
       { liveUntilLedger: number; expiresInLedgers: number }
     > = {};
-    const currentLedger = response.latestLedger ?? 0;
+    const BATCH_SIZE = 200;
 
-    if (response.entries) {
-      for (let i = 0; i < response.entries.length; i++) {
-        const entry = response.entries[i];
-        const xdr = footprintEntries[i];
+    for (let offset = 0; offset < ledgerKeys.length; offset += BATCH_SIZE) {
+      const batch = ledgerKeys.slice(offset, offset + BATCH_SIZE);
+      const startedAt = Date.now();
+      const response = await server.getLedgerEntries(...batch);
+      if (selectedUrl) {
+        recordEndpointResult(
+          network,
+          selectedUrl,
+          Date.now() - startedAt,
+          false,
+        );
+      }
+      const currentLedger = response.latestLedger ?? 0;
 
-        if (entry.liveUntilLedgerSeq) {
+      if (response.entries) {
+        for (const entry of response.entries) {
+          if (!entry.liveUntilLedgerSeq || !entry.key) continue;
+          const keyXdr = entry.key.toXDR("base64");
+          const originalXdr = keyToOriginalXdr.get(keyXdr);
+          if (!originalXdr) continue;
+
           const liveUntilLedger = Number(entry.liveUntilLedgerSeq);
-          const expiresInLedgers = liveUntilLedger - currentLedger;
-
-          ttlMap[xdr] = {
+          ttlMap[originalXdr] = {
             liveUntilLedger,
-            expiresInLedgers,
+            expiresInLedgers: liveUntilLedger - currentLedger,
           };
         }
       }

@@ -370,8 +370,14 @@ describe("rpcClient & xdrParser", () => {
       mockGetLedgerEntries.mockResolvedValue({
         latestLedger: 1000,
         entries: [
-          { liveUntilLedgerSeq: 1250 },
-          { liveUntilLedgerSeq: undefined },
+          {
+            key: StellarSdk.xdr.LedgerKey.fromXDR(CONTRACT_DATA_XDR, "base64"),
+            liveUntilLedgerSeq: 1250,
+          },
+          {
+            key: StellarSdk.xdr.LedgerKey.fromXDR(ACCOUNT_XDR, "base64"),
+            liveUntilLedgerSeq: undefined,
+          },
         ],
       });
 
@@ -387,6 +393,48 @@ describe("rpcClient & xdrParser", () => {
           expiresInLedgers: 250,
         },
       });
+    });
+
+    it("correlates entries by ledger key XDR when earlier keys are omitted", async () => {
+      mockGetLedgerEntries.mockResolvedValue({
+        latestLedger: 1000,
+        entries: [
+          {
+            key: StellarSdk.xdr.LedgerKey.fromXDR(ACCOUNT_XDR, "base64"),
+            liveUntilLedgerSeq: 1500,
+          },
+        ],
+      });
+
+      const result = await fetchTtlInfo("testnet", [
+        CONTRACT_DATA_XDR,
+        ACCOUNT_XDR,
+      ]);
+
+      expect(result).toEqual({
+        [ACCOUNT_XDR]: {
+          liveUntilLedger: 1500,
+          expiresInLedgers: 500,
+        },
+      });
+      expect(result[CONTRACT_DATA_XDR]).toBeUndefined();
+    });
+
+    it("chunks getLedgerEntries calls into batches of 200 keys", async () => {
+      mockGetLedgerEntries.mockResolvedValue({
+        latestLedger: 1000,
+        entries: [],
+      });
+
+      const keys = Array.from({ length: 250 }, (_, i) =>
+        i % 2 === 0 ? CONTRACT_DATA_XDR : ACCOUNT_XDR,
+      );
+
+      await fetchTtlInfo("testnet", keys);
+
+      expect(mockGetLedgerEntries).toHaveBeenCalledTimes(2);
+      expect(mockGetLedgerEntries.mock.calls[0]).toHaveLength(200);
+      expect(mockGetLedgerEntries.mock.calls[1]).toHaveLength(50);
     });
 
     it("returns an empty map when RPC getLedgerEntries or XDR decoding fails", async () => {
