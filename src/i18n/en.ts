@@ -31,6 +31,7 @@ export const en = {
   SIMULATION_RESTORE_REQUIRED: "Simulation requires ledger entry restoration",
   SIMULATION_DATA_MISSING: "Simulation data is missing",
   RESOURCE_LIMIT_EXCEEDED: "Soroban resource limit exceeded",
+  DEPENDENCY_FAILED: "A dependency transaction did not succeed",
   CIRCUIT_OPEN: "Service temporarily unavailable. Please retry later.",
   JOB_NOT_FOUND: "Webhook job not found",
   UNAUTHORIZED: "Unauthorized",

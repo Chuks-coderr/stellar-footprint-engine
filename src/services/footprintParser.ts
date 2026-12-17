@@ -50,7 +50,15 @@ function toBytes(val: unknown): Uint8Array {
   return val as Uint8Array;
 }
 
-function parseLedgerKey(raw: string): StellarSdk.xdr.LedgerKey | null {
+/** Decoded keys shared across parsing passes for one simulation. */
+export type LedgerKeyCache = ReadonlyMap<string, StellarSdk.xdr.LedgerKey>;
+
+function parseLedgerKey(
+  raw: string,
+  keyCache?: LedgerKeyCache,
+): StellarSdk.xdr.LedgerKey | null {
+  const cached = keyCache?.get(raw);
+  if (cached) return cached;
   try {
     return StellarSdk.xdr.LedgerKey.fromXDR(raw, "base64");
   } catch {
@@ -111,9 +119,12 @@ function classifyEntryType(key: StellarSdk.xdr.LedgerKey): LedgerKeyType {
   }
 }
 
-export function parseFootprintEntries(entries: string[]): FootprintEntry[] {
+export function parseFootprintEntries(
+  entries: string[],
+  keyCache?: LedgerKeyCache,
+): FootprintEntry[] {
   return entries.map((raw) => {
-    const key = parseLedgerKey(raw);
+    const key = parseLedgerKey(raw, keyCache);
     if (!key) return { xdr: raw, type: LedgerKeyType.UNKNOWN };
     let contractId: string | undefined;
     let accountId: string | undefined;
@@ -229,6 +240,7 @@ export async function detectSacContracts(
   entries: FootprintEntry[],
   server: StellarSdk.rpc.Server,
   networkPassphrase: string = StellarSdk.Networks.TESTNET,
+  keyCache?: LedgerKeyCache,
 ): Promise<SacContract[]> {
   const instanceEntries = entries.filter(
     (e) =>
@@ -241,7 +253,9 @@ export async function detectSacContracts(
   const sacs: SacContract[] = [];
   for (const entry of instanceEntries) {
     try {
-      const ledgerKey = StellarSdk.xdr.LedgerKey.fromXDR(entry.xdr, "base64");
+      const ledgerKey =
+        keyCache?.get(entry.xdr) ??
+        StellarSdk.xdr.LedgerKey.fromXDR(entry.xdr, "base64");
       const resp = await server.getLedgerEntries(ledgerKey);
       const val = resp.entries?.[0]?.val;
       if (!val || val.type !== "contractData") continue;
@@ -313,6 +327,7 @@ export function parseFootprint(
   },
   networkPassphrase: string = StellarSdk.Networks.TESTNET,
   sacContracts: SacContract[] = [],
+  keyCache?: LedgerKeyCache,
 ): {
   readOnly: FootprintEntry[];
   readWrite: FootprintEntry[];
@@ -322,12 +337,14 @@ export function parseFootprint(
   sacContracts: SacContract[];
   breakdown: FootprintBreakdown;
 } {
-  const allEntries = [...footprint.readOnly, ...footprint.readWrite];
-  const contracts = extractContracts(allEntries);
-
-  const readOnly = parseFootprintEntries(footprint.readOnly);
-  const readWrite = parseFootprintEntries(footprint.readWrite);
+  const readOnly = parseFootprintEntries(footprint.readOnly, keyCache);
+  const readWrite = parseFootprintEntries(footprint.readWrite, keyCache);
   const entries = [...readOnly, ...readWrite];
+  const contracts = [
+    ...new Set(
+      entries.flatMap((entry) => (entry.contractId ? [entry.contractId] : [])),
+    ),
+  ];
   const assets: AssetInfo[] = [{ code: "XLM" }];
   for (const entry of entries) {
     if (entry.type === "TrustLine" && entry.assetInfo)

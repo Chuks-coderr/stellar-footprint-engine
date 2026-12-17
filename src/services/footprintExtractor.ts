@@ -2,12 +2,12 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 
 import {
   parseFootprint,
-  extractContracts,
   detectTokenContract,
   mergeFootprints,
   detectSacContracts,
   type FootprintEntry,
   type ContractType,
+  type LedgerKeyCache,
 } from "./footprintParser";
 import { getNetworkConfig, getRpcServer, Network } from "../config/stellar";
 import { isSorobanOperation } from "../constants";
@@ -26,14 +26,13 @@ export function calculateFootprintStats(
     ReturnType<typeof parseFootprint>,
     "isSAC" | "assetInfo" | "breakdown"
   >,
+  keyCache?: LedgerKeyCache,
 ): FootprintStats & { readOnlySizeBytes: number; readWriteSizeBytes: number } {
+  const decode = (key: string) =>
+    keyCache?.get(key) ?? StellarSdk.xdr.LedgerKey.fromXDR(key, "base64");
   const footprint = new StellarSdk.xdr.LedgerFootprint({
-    readOnly: readOnly.map((key) =>
-      StellarSdk.xdr.LedgerKey.fromXDR(key, "base64"),
-    ),
-    readWrite: readWrite.map((key) =>
-      StellarSdk.xdr.LedgerKey.fromXDR(key, "base64"),
-    ),
+    readOnly: readOnly.map(decode),
+    readWrite: readWrite.map(decode),
   });
   const resolved = parsed ?? parseFootprint({ readOnly, readWrite });
   return {
@@ -89,6 +88,10 @@ export async function extractFootprint(
   }
 
   const footprint = singleResponse.transactionData.build().resources.footprint;
+  const keyCache = new Map<string, StellarSdk.xdr.LedgerKey>();
+  for (const key of [...footprint.readOnly, ...footprint.readWrite]) {
+    keyCache.set(key.toXDR("base64"), key);
+  }
   const rawFootprint = {
     readOnly: footprint.readOnly.map((e: StellarSdk.xdr.LedgerKey) =>
       e.toXDR("base64"),
@@ -100,24 +103,26 @@ export async function extractFootprint(
 
   const { networkPassphrase } = getNetworkConfig(network);
   const server = getRpcServer(network);
-  const initial = parseFootprint(rawFootprint, networkPassphrase);
+  const initial = parseFootprint(rawFootprint, networkPassphrase, [], keyCache);
   const sacContracts = await detectSacContracts(
     [...initial.readOnly, ...initial.readWrite],
     server,
     networkPassphrase,
+    keyCache,
   );
   const parsedFootprint = parseFootprint(
     rawFootprint,
     networkPassphrase,
     sacContracts,
+    keyCache,
   );
-  const allEntries = [...rawFootprint.readOnly, ...rawFootprint.readWrite];
-  const contracts = extractContracts(allEntries);
+  const contracts = parsedFootprint.contracts;
 
   const merged = parseFootprint(
     mergeFootprints([rawFootprint]),
     networkPassphrase,
     sacContracts,
+    keyCache,
   );
   const optimizationResult = {
     readOnly: merged.readOnly,
@@ -137,6 +142,8 @@ export async function extractFootprint(
     footprintStats: calculateFootprintStats(
       rawFootprint.readOnly,
       rawFootprint.readWrite,
+      parsedFootprint,
+      keyCache,
     ),
     rawFootprint,
     parsedFootprint,

@@ -35,6 +35,7 @@ export const fr = {
     "La simulation nécessite la restauration d'entrées du registre",
   SIMULATION_DATA_MISSING: "Les données de simulation sont manquantes",
   RESOURCE_LIMIT_EXCEEDED: "Limite de ressources Soroban dépassée",
+  DEPENDENCY_FAILED: "Une transaction dépendante n'a pas abouti",
   CIRCUIT_OPEN:
     "Service temporairement indisponible. Veuillez réessayer plus tard.",
   JOB_NOT_FOUND: "Tâche webhook introuvable",

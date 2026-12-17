@@ -6,13 +6,14 @@ import {
   parseFootprint,
   parseContractInvocation,
   hasContractCreationInstance,
-  extractContracts,
   detectTokenContract,
   mergeFootprints,
   detectSacContracts,
   type FootprintEntry,
   type ContractType,
+  type LedgerKeyCache,
 } from "./footprintParser";
+import { env } from "../config/env";
 // import { calculateResourceFee } from "./feeEstimator"; // unused
 import {
   ERROR_MESSAGES,
@@ -59,20 +60,42 @@ function isTtlKey(key: StellarSdk.xdr.LedgerKey): boolean {
   return (
     key.type === "contractCode" ||
     (key.type === "contractData" &&
-      key.contractData.durability.name === "persistent")
+      (key.contractData.durability.name === "persistent" ||
+        key.contractData.durability.name === "temporary"))
   );
+}
+
+/** Temporary entries are deleted permanently on expiry and cannot be restored. */
+function isRestorableKey(key: StellarSdk.xdr.LedgerKey): boolean {
+  return !(
+    key.type === "contractData" &&
+    key.contractData.durability.name === "temporary"
+  );
+}
+
+function decodeLedgerKey(
+  raw: string,
+  keyCache?: LedgerKeyCache,
+): StellarSdk.xdr.LedgerKey {
+  const cached = keyCache?.get(raw);
+  if (cached) return cached;
+  return StellarSdk.xdr.LedgerKey.fromXDR(raw, "base64");
 }
 
 async function fetchTtlInfo(
   server: StellarSdk.rpc.Server,
   footprintEntries: string[],
   response: StellarSdk.rpc.Api.SimulateTransactionSuccessResponse,
+  keyCache?: LedgerKeyCache,
 ): Promise<Record<string, TtlInfo>> {
   const keys = [...new Set(footprintEntries)].map((value) =>
-    StellarSdk.xdr.LedgerKey.fromXDR(value, "base64"),
+    decodeLedgerKey(value, keyCache),
   );
   const touched = new Set(footprintEntries);
   const ttlMap: Record<string, TtlInfo> = {};
+  const restorable = new Map(
+    keys.map((key) => [key.toXDR("base64"), isRestorableKey(key)]),
+  );
   const byHash = new Map(
     keys
       .filter(isTtlKey)
@@ -87,14 +110,16 @@ async function fetchTtlInfo(
       liveUntilLedger,
       expiresInLedgers,
       requiresExtension: expiresInLedgers < TTL_EXTENSION_SAFETY_LEDGERS,
-      requiresRestore: expiresInLedgers < 0,
+      requiresRestore: expiresInLedgers < 0 && (restorable.get(key) ?? true),
     };
   };
   for (const change of response.stateChanges ?? []) {
     const data = (change.before ?? change.after)?.data;
     if (data?.type === "ttl") {
       const ttl = data.ttl;
-      const key = byHash.get(ttl.keyHash.toString());
+      const key = byHash.get(
+        Buffer.from(ttl.keyHash.toBytes()).toString("hex"),
+      );
       if (key) record(key, ttl.liveUntilLedgerSeq);
     }
   }
@@ -126,7 +151,7 @@ async function fetchTtlInfo(
             liveUntilLedger: null,
             expiresInLedgers: null,
           }),
-          requiresRestore: true,
+          requiresRestore: restorable.get(value) ?? true,
           requiresExtension: true,
         };
       }
@@ -293,6 +318,10 @@ async function _processSimulationResult(
   network: Network = "testnet",
 ): Promise<Partial<SimulateResult>> {
   const footprintXdr = transactionData.resources.footprint;
+  const keyCache = new Map<string, StellarSdk.xdr.LedgerKey>();
+  for (const key of [...footprintXdr.readOnly, ...footprintXdr.readWrite]) {
+    keyCache.set(key.toXDR("base64"), key);
+  }
   const rawFootprint = {
     readOnly: footprintXdr.readOnly.map((e) => e.toXDR("base64")),
     readWrite: footprintXdr.readWrite.map((e) => e.toXDR("base64")),
@@ -303,36 +332,43 @@ async function _processSimulationResult(
   );
   const { networkPassphrase } = getNetworkConfig(network);
   const initial = await withSpan("xdr.parseFootprint", () =>
-    parseFootprint(merged, networkPassphrase),
+    parseFootprint(merged, networkPassphrase, [], keyCache),
   );
   const sacContracts = await detectSacContracts(
     [...initial.readOnly, ...initial.readWrite],
     server,
     networkPassphrase,
+    keyCache,
   );
   const parsed = await withSpan("xdr.parseFootprint", () =>
-    parseFootprint(merged, networkPassphrase, sacContracts),
+    parseFootprint(merged, networkPassphrase, sacContracts, keyCache),
   );
   const optimized =
     merged.readOnly.length + merged.readWrite.length <
     rawFootprint.readOnly.length + rawFootprint.readWrite.length;
 
   const allXdrEntries = [...rawFootprint.readOnly, ...rawFootprint.readWrite];
-  const contracts = extractContracts(allXdrEntries);
+  const contracts = parsed.contracts;
 
   const [ttl, contractType, accounts] = await Promise.all([
-    fetchTtlInfo(server, allXdrEntries, response),
+    fetchTtlInfo(server, allXdrEntries, response, keyCache),
     parsed.isSAC
       ? Promise.resolve<ContractType>("sac")
       : contracts.length > 0
         ? detectTokenContract(contracts[0], server, networkPassphrase)
         : Promise.resolve<ContractType>("unknown"),
-    fetchTouchedAccounts(server, allXdrEntries, response),
+    fetchTouchedAccounts(server, allXdrEntries, response, keyCache),
   ]);
 
   const auth = simulationAuth(response, tx);
   const authorization = extractRequiredSigners(auth, invocationSource(tx));
-  const signerThresholdReports = buildThresholdReports(auth, tx, accounts);
+  const signerThresholdReports = buildThresholdReports(
+    auth,
+    tx,
+    accounts,
+    networkPassphrase,
+    response.latestLedger,
+  );
   const invocationOp = tx.operations.find(
     (op) => op.type === "invokeHostFunction",
   );
@@ -361,6 +397,7 @@ async function _processSimulationResult(
     merged.readOnly,
     merged.readWrite,
     parsed,
+    keyCache,
   );
 
   return {
@@ -916,6 +953,7 @@ async function fetchTouchedAccounts(
   server: StellarSdk.rpc.Server,
   rawKeys: string[],
   response: StellarSdk.rpc.Api.SimulateTransactionSuccessResponse,
+  keyCache?: LedgerKeyCache,
 ): Promise<Map<string, StellarSdk.xdr.AccountEntry>> {
   const accounts = new Map<string, StellarSdk.xdr.AccountEntry>();
   const put = (data: StellarSdk.xdr.LedgerEntryData) => {
@@ -932,7 +970,7 @@ async function fetchTouchedAccounts(
     if (change.before) put(change.before.data);
   }
   const keys = [...new Set(rawKeys)]
-    .map((key) => StellarSdk.xdr.LedgerKey.fromXDR(key, "base64"))
+    .map((key) => decodeLedgerKey(key, keyCache))
     .filter(
       (key) =>
         key.type === "account" &&
@@ -956,7 +994,10 @@ async function fetchTouchedAccounts(
 }
 
 /** Standard account signatures are vec<map<public_key: bytes, signature: bytes>>. */
-function suppliedSignatureKeys(signature: StellarSdk.xdr.ScVal): string[] {
+function suppliedSignatureKeys(
+  signature: StellarSdk.xdr.ScVal,
+  preimageHash: Buffer | null,
+): string[] {
   if (signature.type !== "scvVec") return [];
   const keys = new Set<string>();
   for (const value of signature.vec ?? []) {
@@ -971,20 +1012,56 @@ function suppliedSignatureKeys(signature: StellarSdk.xdr.ScVal): string[] {
     const key = fields.get("public_key");
     const sig = fields.get("signature");
     if (
-      key?.type === "scvBytes" &&
-      key.bytes.toBytes().length === 32 &&
-      sig?.type === "scvBytes" &&
-      sig.bytes.toBytes().length === 64
+      !preimageHash ||
+      key?.type !== "scvBytes" ||
+      key.bytes.toBytes().length !== 32 ||
+      sig?.type !== "scvBytes" ||
+      sig.bytes.toBytes().length !== 64
     )
-      keys.add(StellarSdk.StrKey.encodeEd25519PublicKey(key.bytes.toBytes()));
+      continue;
+    const publicKey = StellarSdk.StrKey.encodeEd25519PublicKey(
+      key.bytes.toBytes(),
+    );
+    try {
+      if (
+        StellarSdk.Keypair.fromPublicKey(publicKey).verify(
+          preimageHash,
+          Buffer.from(sig.bytes.toBytes()),
+        )
+      )
+        keys.add(publicKey);
+    } catch {
+      // Malformed public keys and forged signatures never count toward a threshold.
+    }
   }
   return [...keys];
+}
+
+/** The signed payload binds the network, nonce, expiration ledger and invocation. */
+function sorobanAuthPreimageHash(
+  rootInvocation: StellarSdk.xdr.SorobanAuthorizedInvocation,
+  nonce: bigint,
+  signatureExpirationLedger: number,
+  networkPassphrase: string,
+): Buffer {
+  const preimage =
+    StellarSdk.xdr.HashIdPreimage.envelopeTypeSorobanAuthorization(
+      new StellarSdk.xdr.HashIdPreimageSorobanAuthorization({
+        networkId: StellarSdk.hash(Buffer.from(networkPassphrase)),
+        nonce,
+        signatureExpirationLedger,
+        invocation: rootInvocation,
+      }),
+    );
+  return Buffer.from(StellarSdk.hash(preimage.toXDR()));
 }
 
 function buildThresholdReports(
   auth: StellarSdk.xdr.SorobanAuthorizationEntry[],
   tx: StellarSdk.Transaction,
   accounts: Map<string, StellarSdk.xdr.AccountEntry>,
+  networkPassphrase: string,
+  latestLedger: number,
 ): SignerThresholdReport[] {
   const source = invocationSource(tx);
   const reports: SignerThresholdReport[] = [];
@@ -994,6 +1071,7 @@ function buildThresholdReports(
     authorizationLevel: AuthorizationLevel,
     signature: StellarSdk.xdr.ScVal | undefined,
     invocationXdr: string,
+    preimageHash: Buffer | null,
   ) => {
     const identity = `${accountId}:${invocationXdr}:${signature?.toXDR("base64") ?? "source"}`;
     if (seen.has(identity)) return;
@@ -1013,7 +1091,7 @@ function buildThresholdReports(
       }
     }
     const keys = signature
-      ? suppliedSignatureKeys(signature)
+      ? suppliedSignatureKeys(signature, preimageHash)
       : [...weights.keys()].filter((key) =>
           tx.signatures.some((sig) =>
             StellarSdk.Keypair.fromPublicKey(key).verify(
@@ -1051,11 +1129,23 @@ function buildThresholdReports(
   for (const entry of auth) {
     const tree = describeAuthTree(entry.rootInvocation);
     const invocationXdr = entry.rootInvocation.toXDR("base64");
+    const credentials = addressCredentials(entry.credentials);
+    // Expired signatures and wrong-network payloads are rejected before weighing.
+    const preimageHash =
+      credentials && credentials.signatureExpirationLedger >= latestLedger
+        ? sorobanAuthPreimageHash(
+            entry.rootInvocation,
+            credentials.nonce,
+            credentials.signatureExpirationLedger,
+            networkPassphrase,
+          )
+        : null;
     report(
       authorizer(entry, source),
       tree.authorizationLevel,
-      addressCredentials(entry.credentials)?.signature,
+      credentials?.signature,
       invocationXdr,
+      preimageHash,
     );
     if (entry.credentials.type === "sorobanCredentialsAddressWithDelegates") {
       const visit = (delegates: StellarSdk.xdr.SorobanDelegateSignature[]) => {
@@ -1065,6 +1155,7 @@ function buildThresholdReports(
             tree.authorizationLevel,
             delegate.signature,
             invocationXdr,
+            preimageHash,
           );
           visit(delegate.nestedDelegates);
         }
@@ -1092,11 +1183,41 @@ export interface DependentBatchResult {
   error?: string;
 }
 
+/** Run tasks with a bounded number in flight while preserving result order. */
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.max(1, Math.min(limit, items.length)) },
+    async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await task(items[index]);
+      }
+    },
+  );
+  await Promise.all(workers);
+  return results;
+}
+
 export async function simulateDependentBatch(
   transactions: DependentTx[],
   network: Network = "testnet",
   signal?: AbortSignal,
 ): Promise<DependentBatchResult> {
+  if (transactions.length > env.BATCH_MAX_SIZE) {
+    return {
+      success: false,
+      results: [],
+      executionTrace: [],
+      error: `Batch size exceeds maximum of ${env.BATCH_MAX_SIZE} transactions`,
+    };
+  }
+
   // 1. Validate all dependsOn indices are valid
   for (let i = 0; i < transactions.length; i++) {
     for (const dep of transactions[i].dependsOn ?? []) {
@@ -1152,16 +1273,35 @@ export async function simulateDependentBatch(
     };
   }
 
-  // 3. Execute tiers — independent within a tier (parallel), dependent tiers in sequence
+  // 3. Execute tiers — independent within a tier (bounded concurrency), dependent tiers in sequence
   const results: Array<SimulateResult & { index: number; tier: number }> = [];
   const executionTrace: Array<{ tier: number; indices: number[] }> = [];
+  const byIndex = new Map<
+    number,
+    SimulateResult & { index: number; tier: number }
+  >();
 
   for (let tierIndex = 0; tierIndex < tiers.length; tierIndex++) {
+    if (signal?.aborted) break;
     const tier = tiers[tierIndex];
     executionTrace.push({ tier: tierIndex, indices: tier });
 
-    const tierResults = await Promise.all(
-      tier.map(async (txIndex) => {
+    const tierResults = await runWithConcurrency(
+      tier,
+      env.BATCH_CONCURRENCY,
+      async (txIndex) => {
+        const failedDependency = (transactions[txIndex].dependsOn ?? []).find(
+          (dep) => byIndex.get(dep)?.success !== true,
+        );
+        if (failedDependency !== undefined) {
+          return {
+            success: false,
+            error: `Dependency transaction ${failedDependency} did not succeed`,
+            code: ErrorCode.DEPENDENCY_FAILED,
+            index: txIndex,
+            tier: tierIndex,
+          } as SimulateResult & { index: number; tier: number };
+        }
         const { xdr, ledgerSequence } = transactions[txIndex];
         try {
           const result = await simulateTransaction(
@@ -1179,15 +1319,22 @@ export async function simulateDependentBatch(
             tier: tierIndex,
           } as SimulateResult & { index: number; tier: number };
         }
-      }),
+      },
     );
 
+    for (const result of tierResults) byIndex.set(result.index, result);
     results.push(...tierResults);
   }
 
+  const aborted =
+    signal?.aborted === true && results.length < transactions.length;
   return {
-    success: results.every((r) => r.success),
+    success:
+      !aborted &&
+      results.length === transactions.length &&
+      results.every((r) => r.success),
     results,
     executionTrace,
+    ...(aborted ? { error: "Batch simulation aborted" } : {}),
   };
 }

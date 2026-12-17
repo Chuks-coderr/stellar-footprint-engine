@@ -33,6 +33,8 @@ export const es = {
     "La simulación requiere restauración de entradas del ledger",
   SIMULATION_DATA_MISSING: "Faltan datos de simulación",
   RESOURCE_LIMIT_EXCEEDED: "Se superó el límite de recursos de Soroban",
+  DEPENDENCY_FAILED:
+    "Una transacción de dependencia no se completó correctamente",
   CIRCUIT_OPEN:
     "Servicio temporalmente no disponible. Por favor, reintente más tarde.",
   JOB_NOT_FOUND: "Trabajo de webhook no encontrado",

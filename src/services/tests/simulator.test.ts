@@ -1,5 +1,6 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 
+import { env } from "../../config/env";
 import { getRpcServer } from "../../config/stellar";
 import { TTL_WARNING_THRESHOLD_LEDGERS } from "../../constants";
 import { buildCacheKey, getCache } from "../../services/cache";
@@ -52,6 +53,19 @@ const accountKey = StellarSdk.xdr.LedgerKey.fromXDR(
   "AAAAAAAAAADguR/+6XokT71S6q9MqmMlG4l/aNbaHXc9W5sm6FD/1w==",
   "base64",
 );
+const contractDataKey = (
+  durability: StellarSdk.xdr.ContractDataDurability,
+  byte = 3,
+) =>
+  StellarSdk.xdr.LedgerKey.contractData(
+    new StellarSdk.xdr.LedgerKeyContractData({
+      contract: StellarSdk.Address.contract(
+        Buffer.alloc(32, byte),
+      ).toScAddress(),
+      key: StellarSdk.xdr.ScVal.scvSymbol("state"),
+      durability,
+    }),
+  );
 const raw = (key: StellarSdk.xdr.LedgerKey) => key.toXDR("base64");
 
 function success(
@@ -461,6 +475,55 @@ describe("storage TTL analysis", () => {
         ?.liveUntilLedger,
     ).toBe(250_000);
   });
+  it("includes temporary ContractData TTLs from state changes without an RPC lookup", async () => {
+    const temporary = contractDataKey(
+      StellarSdk.xdr.ContractDataDurability.temporary,
+    );
+    mockSimulate.mockResolvedValue({
+      ...success([temporary]),
+      stateChanges: [ttlState(temporary, null, 120)],
+    });
+    const result = await simulateTransaction(SOROBAN_INVOKE_XDR);
+    expect(mockEntries).not.toHaveBeenCalled();
+    expect(result.ttl?.[raw(temporary)]).toEqual({
+      liveUntilLedger: 120,
+      expiresInLedgers: 19,
+      requiresExtension: true,
+      requiresRestore: false,
+    });
+  });
+  it("never marks expired temporary entries as restorable", async () => {
+    const temporary = contractDataKey(
+      StellarSdk.xdr.ContractDataDurability.temporary,
+    );
+    mockSimulate.mockResolvedValue({
+      ...success([temporary]),
+      stateChanges: [ttlState(temporary, null, 100)],
+    });
+    expect(
+      (await simulateTransaction(SOROBAN_INVOKE_XDR)).ttl?.[raw(temporary)],
+    ).toMatchObject({
+      expiresInLedgers: -1,
+      requiresExtension: true,
+      requiresRestore: false,
+    });
+  });
+  it("still marks expired persistent entries as restorable", async () => {
+    const persistent = contractDataKey(
+      StellarSdk.xdr.ContractDataDurability.persistent,
+    );
+    mockSimulate.mockResolvedValue({
+      ...success([persistent]),
+      stateChanges: [ttlState(persistent, null, 100)],
+    });
+    expect(
+      (await simulateTransaction(SOROBAN_INVOKE_XDR)).ttl?.[raw(persistent)],
+    ).toMatchObject({
+      expiresInLedgers: -1,
+      requiresExtension: true,
+      requiresRestore: true,
+    });
+  });
   it("reports restoration preamble keys without inventing unavailable expiration ledgers", async () => {
     mockSimulate.mockResolvedValue({
       ...success([dataKey]),
@@ -534,9 +597,32 @@ function tree(
     subInvocations: children,
   });
 }
-function signature(keys: StellarSdk.Keypair[]): StellarSdk.xdr.ScVal {
+const NETWORK_PASSPHRASE = StellarSdk.Networks.TESTNET;
+/** Hash the payload a Soroban address credential signs. */
+function authPayload(
+  root: StellarSdk.xdr.SorobanAuthorizedInvocation,
+  nonce = 1n,
+  expiration = 1000,
+  networkPassphrase = NETWORK_PASSPHRASE,
+): Buffer {
+  return Buffer.from(
+    StellarSdk.hash(
+      StellarSdk.xdr.HashIdPreimage.envelopeTypeSorobanAuthorization(
+        new StellarSdk.xdr.HashIdPreimageSorobanAuthorization({
+          networkId: StellarSdk.hash(Buffer.from(networkPassphrase)),
+          nonce,
+          signatureExpirationLedger: expiration,
+          invocation: root,
+        }),
+      ).toXDR(),
+    ),
+  );
+}
+function signatureValue(
+  entries: { key: StellarSdk.Keypair; bytes: Buffer }[],
+): StellarSdk.xdr.ScVal {
   return StellarSdk.xdr.ScVal.scvVec(
-    keys.map((key) =>
+    entries.map(({ key, bytes }) =>
       StellarSdk.xdr.ScVal.scvMap([
         new StellarSdk.xdr.ScMapEntry({
           key: StellarSdk.xdr.ScVal.scvSymbol("public_key"),
@@ -544,16 +630,28 @@ function signature(keys: StellarSdk.Keypair[]): StellarSdk.xdr.ScVal {
         }),
         new StellarSdk.xdr.ScMapEntry({
           key: StellarSdk.xdr.ScVal.scvSymbol("signature"),
-          val: StellarSdk.xdr.ScVal.scvBytes(key.sign(Buffer.alloc(32))),
+          val: StellarSdk.xdr.ScVal.scvBytes(bytes),
         }),
       ]),
     ),
   );
 }
+function signature(
+  keys: StellarSdk.Keypair[],
+  root: StellarSdk.xdr.SorobanAuthorizedInvocation = tree(),
+  nonce = 1n,
+  expiration = 1000,
+  networkPassphrase = NETWORK_PASSPHRASE,
+): StellarSdk.xdr.ScVal {
+  const payload = authPayload(root, nonce, expiration, networkPassphrase);
+  return signatureValue(keys.map((key) => ({ key, bytes: key.sign(payload) })));
+}
 function authorization(
   root = tree(),
   keys: StellarSdk.Keypair[] = [],
   account = payer,
+  expiration = 1000,
+  signatureScVal?: StellarSdk.xdr.ScVal,
 ): StellarSdk.xdr.SorobanAuthorizationEntry {
   return new StellarSdk.xdr.SorobanAuthorizationEntry({
     rootInvocation: root,
@@ -561,8 +659,8 @@ function authorization(
       new StellarSdk.xdr.SorobanAddressCredentials({
         address: new StellarSdk.Address(account.publicKey()).toScAddress(),
         nonce: 1n,
-        signatureExpirationLedger: 1000,
-        signature: signature(keys),
+        signatureExpirationLedger: expiration,
+        signature: signatureScVal ?? signature(keys, root, 1n, expiration),
       }),
     ),
   });
@@ -910,7 +1008,7 @@ it("collects nested delegate authorizers and compares each account separately", 
     throw new Error("Expected address credentials in fixture");
   const nested = new StellarSdk.xdr.SorobanDelegateSignature({
     address: new StellarSdk.Address(recipient.publicKey()).toScAddress(),
-    signature: signature([recipient]),
+    signature: signature([recipient], original.rootInvocation),
     nestedDelegates: [],
   });
   const auth = new StellarSdk.xdr.SorobanAuthorizationEntry({
@@ -924,7 +1022,7 @@ it("collects nested delegate authorizers and compares each account separately", 
               address: new StellarSdk.Address(
                 cosigner.publicKey(),
               ).toScAddress(),
-              signature: signature([cosigner]),
+              signature: signature([cosigner], original.rootInvocation),
               nestedDelegates: [nested, nested],
             }),
           ],
@@ -1175,5 +1273,190 @@ describe("multi-sig and threshold authorization", () => {
     expect(result.requiredSigners).toEqual([payer.publicKey()]);
     expect(result.authEntries).toHaveLength(1);
     expect(result.threshold).toBe(1);
+  });
+});
+
+describe("authorization signature verification", () => {
+  async function reportFor(auth: StellarSdk.xdr.SorobanAuthorizationEntry) {
+    mockSimulate.mockResolvedValue({
+      ...success(),
+      stateChanges: [accountState()],
+      result: { auth: [auth], retval: StellarSdk.xdr.ScVal.scvVoid() },
+    });
+    const result = await simulateTransaction(transaction().toXDR());
+    return result.signerThresholdReports?.[0];
+  }
+
+  it("does not count a 64 zero-byte signature", async () => {
+    const forged = authorization(
+      tree(),
+      [],
+      payer,
+      1000,
+      signatureValue([{ key: payer, bytes: Buffer.alloc(64) }]),
+    );
+    expect(await reportFor(forged)).toMatchObject({
+      signers: [],
+      totalWeight: 0,
+      isSufficient: false,
+    });
+  });
+
+  it("rejects a signature produced for another network passphrase", async () => {
+    const wrongNetwork = authorization(
+      tree(),
+      [],
+      payer,
+      1000,
+      signature(
+        [payer, cosigner],
+        tree(),
+        1n,
+        1000,
+        StellarSdk.Networks.PUBLIC,
+      ),
+    );
+    expect(await reportFor(wrongNetwork)).toMatchObject({
+      signers: [],
+      totalWeight: 0,
+      isSufficient: false,
+    });
+  });
+
+  it("rejects an expired signature expiration ledger", async () => {
+    const expired = authorization(tree(), [payer, cosigner], payer, 100);
+    expect(await reportFor(expired)).toMatchObject({
+      signers: [],
+      totalWeight: 0,
+      isSufficient: false,
+    });
+  });
+
+  it("counts a valid Ed25519 Soroban authorization signature", async () => {
+    expect(
+      await reportFor(authorization(tree(), [payer, cosigner])),
+    ).toMatchObject({
+      totalWeight: 2,
+      thresholdRequired: 2,
+      isSufficient: true,
+    });
+  });
+});
+
+describe("footprint key decoding", () => {
+  it("decodes each unique footprint key at most once per simulation", async () => {
+    const fromXdr = jest.spyOn(StellarSdk.xdr.LedgerKey, "fromXDR");
+    mockSimulate.mockResolvedValue(success([codeKey(), dataKey, dataKey]));
+    const result = await simulateTransaction(SOROBAN_INVOKE_XDR);
+    const counts = new Map<string, number>();
+    for (const [value] of fromXdr.mock.calls)
+      counts.set(String(value), (counts.get(String(value)) ?? 0) + 1);
+    expect([...counts.values()].every((count) => count === 1)).toBe(true);
+    expect(fromXdr).not.toHaveBeenCalledWith(raw(codeKey()), "base64");
+    expect(fromXdr).not.toHaveBeenCalledWith(raw(dataKey), "base64");
+    expect(result.success).toBe(true);
+    expect(result.rawFootprint?.readOnly).toHaveLength(3);
+    expect(result.footprintStats?.totalEntries).toBe(2);
+    expect(result.contracts).toEqual(["02".repeat(32), "01".repeat(32)]);
+  });
+});
+
+describe("dependent batch execution", () => {
+  const batchXdr = (sequence: number) =>
+    mockTransaction({ sourceAccount: payer, sequence })
+      .withContractCall(contract, "transfer", transferArgs)
+      .build()
+      .toXDR();
+  const simulationError = {
+    id: "test",
+    _parsed: true,
+    latestLedger: 101,
+    events: [],
+    error: "contract panic",
+  } as unknown as StellarSdk.rpc.Api.SimulateTransactionResponse;
+
+  it("rejects batches larger than BATCH_MAX_SIZE before any RPC call", async () => {
+    const original = env.BATCH_MAX_SIZE;
+    env.BATCH_MAX_SIZE = 2;
+    try {
+      const result = await simulateDependentBatch([
+        { xdr: batchXdr(1) },
+        { xdr: batchXdr(2) },
+        { xdr: batchXdr(3) },
+      ]);
+      expect(result).toMatchObject({
+        success: false,
+        results: [],
+        executionTrace: [],
+      });
+      expect(result.error).toContain("Batch size exceeds maximum of 2");
+      expect(mockSimulate).not.toHaveBeenCalled();
+    } finally {
+      env.BATCH_MAX_SIZE = original;
+    }
+  });
+
+  it("bounds per-tier execution to BATCH_CONCURRENCY", async () => {
+    const original = env.BATCH_CONCURRENCY;
+    env.BATCH_CONCURRENCY = 2;
+    try {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      mockSimulate.mockImplementation(async () => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight--;
+        return success();
+      });
+      const result = await simulateDependentBatch(
+        [1, 2, 3, 4, 5].map((sequence) => ({ xdr: batchXdr(sequence) })),
+      );
+      expect(result.success).toBe(true);
+      expect(maxInFlight).toBe(2);
+      expect(mockSimulate).toHaveBeenCalledTimes(5);
+    } finally {
+      env.BATCH_CONCURRENCY = original;
+    }
+  });
+
+  it("skips dependents of failed transactions without further RPC calls", async () => {
+    mockSimulate
+      .mockResolvedValueOnce(simulationError)
+      .mockResolvedValue(success());
+    const result = await simulateDependentBatch([
+      { xdr: batchXdr(1) },
+      { xdr: batchXdr(2), dependsOn: [0] },
+    ]);
+    expect(result.success).toBe(false);
+    expect(result.executionTrace).toEqual([
+      { tier: 0, indices: [0] },
+      { tier: 1, indices: [1] },
+    ]);
+    expect(result.results[1]).toMatchObject({
+      index: 1,
+      tier: 1,
+      success: false,
+      code: "DEPENDENCY_FAILED",
+    });
+    expect(mockSimulate).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops starting new tiers once the signal is aborted", async () => {
+    const controller = new AbortController();
+    mockSimulate.mockImplementation(async () => {
+      controller.abort();
+      return success();
+    });
+    const result = await simulateDependentBatch(
+      [{ xdr: batchXdr(1) }, { xdr: batchXdr(2), dependsOn: [0] }],
+      "testnet",
+      controller.signal,
+    );
+    expect(result.executionTrace).toEqual([{ tier: 0, indices: [0] }]);
+    expect(result.results).toHaveLength(1);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("aborted");
+    expect(mockSimulate).toHaveBeenCalledTimes(1);
   });
 });
