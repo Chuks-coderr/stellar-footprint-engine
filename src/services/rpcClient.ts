@@ -263,7 +263,10 @@ export function resetRpcPool(): void {
  * multi-byte characters are counted correctly.
  */
 function byteLength(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).length;
+  const serialized = JSON.stringify(value, (_, v) =>
+    typeof v === "bigint" ? v.toString() : v,
+  );
+  return serialized ? Buffer.byteLength(serialized, "utf8") : 0;
 }
 
 /**

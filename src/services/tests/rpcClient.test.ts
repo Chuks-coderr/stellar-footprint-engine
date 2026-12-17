@@ -9,6 +9,7 @@ import {
   hedgedSimulate,
   parseRpcUrls,
   getRpcStats,
+  guardPayloadSize,
   recordEndpointResult,
   resetRpcPool,
   selectRpcEndpoint,
@@ -894,5 +895,31 @@ describe("simulateViaRpc — pooled payload guard & stats", () => {
     expect(after!.requests).toBeGreaterThan(prevRequests);
     expect(after!.errors).toBeGreaterThan(prevErrors);
     expect(after!.avgLatencyMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("guardPayloadSize — BigInt safety & size limits", () => {
+  it("handles objects containing BigInt values without throwing TypeError", () => {
+    const responseWithBigInt = {
+      id: "bigint-ok",
+      latestLedger: 100,
+      minResourceFee: BigInt("12345678901234567890"),
+      results: [],
+    } as unknown as StellarSdk.rpc.Api.SimulateTransactionResponse;
+
+    expect(() => guardPayloadSize(responseWithBigInt)).not.toThrow();
+    expect(guardPayloadSize(responseWithBigInt)).toBe(responseWithBigInt);
+  });
+
+  it("throws RPC_PAYLOAD_TOO_LARGE when payload exceeds RPC_MAX_PAYLOAD_BYTES", () => {
+    const oversized = {
+      id: "oversized",
+      latestLedger: 1,
+      results: [{ xdr: "a".repeat(10 * 1024 * 1024 + 1024) }],
+    } as unknown as StellarSdk.rpc.Api.SimulateTransactionResponse;
+
+    expect(() => guardPayloadSize(oversized)).toThrow(
+      expect.objectContaining({ code: "RPC_PAYLOAD_TOO_LARGE" }),
+    );
   });
 });
