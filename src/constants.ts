@@ -137,6 +137,7 @@ export enum ErrorCode {
   INVALID_LEDGER_SEQUENCE = "INVALID_LEDGER_SEQUENCE",
   BATCH_SIZE_EXCEEDED = "BATCH_SIZE_EXCEEDED",
   TRANSACTION_MISSING_SOROBAN_OPERATION = "TRANSACTION_MISSING_SOROBAN_OPERATION",
+  INVALID_OPERATION_COUNT = "INVALID_OPERATION_COUNT",
   RPC_SIMULATION_ERROR = "RPC_SIMULATION_ERROR",
   SIMULATION_RESTORE_REQUIRED = "SIMULATION_RESTORE_REQUIRED",
   SIMULATION_DATA_MISSING = "SIMULATION_DATA_MISSING",
@@ -148,6 +149,22 @@ export enum ErrorCode {
   INVALID_CONTRACT_ID = "INVALID_CONTRACT_ID",
   PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE",
   RPC_PAYLOAD_TOO_LARGE = "RPC_PAYLOAD_TOO_LARGE",
+}
+
+/**
+ * Operation types that make an envelope a Soroban transaction. The Stellar
+ * protocol allows exactly one Soroban operation per transaction.
+ */
+export const SOROBAN_OPERATION_TYPES = [
+  "invokeHostFunction",
+  "extendFootprintTtl",
+  "restoreFootprint",
+] as const;
+
+export type SorobanOperationType = (typeof SOROBAN_OPERATION_TYPES)[number];
+
+export function isSorobanOperation(type: string): boolean {
+  return (SOROBAN_OPERATION_TYPES as readonly string[]).includes(type);
 }
 
 /** Maximum allowed recursion depth when decoding nested XDR ScVal/LedgerKey structures. */
@@ -166,6 +183,10 @@ export const ERROR_MESSAGES = {
     "Simulation succeeded but transactionData is missing; cannot extract footprint.",
   UNEXPECTED_ERROR: "Unexpected error",
   INVALID_LEDGER_SEQUENCE: "ledgerSequence must be a positive integer",
+  TRANSACTION_MISSING_SOROBAN_OPERATION:
+    "Transaction must contain a Soroban operation (invokeHostFunction, extendFootprintTtl, or restoreFootprint).",
+  INVALID_OPERATION_COUNT:
+    "Soroban transactions must contain exactly one Soroban operation",
 } as const;
 
 export function getErrorCodeByMessage(
@@ -195,6 +216,7 @@ export function getErrorCodeByMessage(
     case "cpuInsns and memBytes must be non-negative integer strings":
       return ErrorCode.INVALID_QUERY_PARAMETERS;
     case "Transaction must contain a Soroban operation (invokeHostFunction).":
+    case ERROR_MESSAGES.TRANSACTION_MISSING_SOROBAN_OPERATION:
       return ErrorCode.TRANSACTION_MISSING_SOROBAN_OPERATION;
     case "Too many failed requests. Try again later.":
     case "Too Many Requests":
@@ -215,6 +237,9 @@ export function getErrorCodeByMessage(
 
   if (message.startsWith("Invalid type.")) {
     return ErrorCode.INVALID_XDR_TYPE;
+  }
+  if (message.startsWith(ERROR_MESSAGES.INVALID_OPERATION_COUNT)) {
+    return ErrorCode.INVALID_OPERATION_COUNT;
   }
   if (message.startsWith("Invalid XDR")) {
     return ErrorCode.INVALID_XDR;

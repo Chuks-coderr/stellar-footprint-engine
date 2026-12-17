@@ -27,7 +27,9 @@ export const fr = {
   BATCH_SIZE_EXCEEDED:
     "La taille du lot a dépassé la limite maximale autorisée",
   TRANSACTION_MISSING_SOROBAN_OPERATION:
-    "La transaction doit contenir une opération Soroban (invokeHostFunction).",
+    "La transaction doit contenir une opération Soroban (invokeHostFunction, extendFootprintTtl ou restoreFootprint).",
+  INVALID_OPERATION_COUNT:
+    "Les transactions Soroban doivent contenir exactement une opération Soroban",
   RPC_SIMULATION_ERROR: "La simulation de la transaction a échoué",
   SIMULATION_RESTORE_REQUIRED:
     "La simulation nécessite la restauration d'entrées du registre",

@@ -2,7 +2,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 
 import { getRpcServer } from "../../config/stellar";
 import { TTL_WARNING_THRESHOLD_LEDGERS } from "../../constants";
-import { getCache } from "../../services/cache";
+import { buildCacheKey, getCache } from "../../services/cache";
 import {
   buildMockTransaction,
   mockTransaction,
@@ -21,6 +21,7 @@ import {
 } from "../simulator";
 
 jest.mock("@config/stellar", () => ({
+  ...jest.requireActual("@config/stellar"),
   getNetworkConfig: jest.fn().mockReturnValue({
     networkPassphrase: "Test SDF Network ; September 2015",
   }),
@@ -183,7 +184,7 @@ describe("simulateTransaction", () => {
       upgradedFromV0: true,
     });
   });
-  it("passes ledger and network options and reports stale ledger selection", async () => {
+  it("warns that ledgerSequence cannot be enforced and never sends a ledger pin", async () => {
     mockSimulate.mockResolvedValue(success([], 1000));
     const result = await simulateTransaction(
       SOROBAN_INVOKE_XDR,
@@ -192,9 +193,179 @@ describe("simulateTransaction", () => {
       500,
     );
     expect(getRpcServer).toHaveBeenCalledWith("mainnet");
-    expect(mockSimulate.mock.calls[0][1]).toMatchObject({ ledger: 500 });
+    // Soroban RPC always simulates against the latest ledger.
+    expect(mockSimulate.mock.calls[0]).toHaveLength(1);
     expect(result.warnings).toEqual([expect.stringContaining("500")]);
   });
+  describe("Soroban operation validation", () => {
+    function buildTx(operations: StellarSdk.Operation[]): string {
+      const account = new StellarSdk.Account(
+        StellarSdk.Keypair.random().publicKey(),
+        "0",
+      );
+      const builder = new StellarSdk.TransactionBuilder(account, {
+        fee: "100",
+        networkPassphrase: StellarSdk.Networks.TESTNET,
+      });
+      for (const operation of operations) builder.addOperation(operation);
+      return builder.setTimeout(30).build().toXDR();
+    }
+
+    const invoke = () =>
+      StellarSdk.Operation.invokeHostFunction({
+        func: StellarSdk.xdr.HostFunction.hostFunctionTypeInvokeContract(
+          new StellarSdk.xdr.InvokeContractArgs({
+            contractAddress: StellarSdk.Address.contract(
+              Buffer.alloc(32),
+            ).toScAddress(),
+            functionName: Buffer.from("hello"),
+            args: [],
+          }),
+        ),
+        auth: [],
+      });
+
+    it.each([
+      ["restoreFootprint", () => StellarSdk.Operation.restoreFootprint({})],
+      [
+        "extendFootprintTtl",
+        () => StellarSdk.Operation.extendFootprintTtl({ extendTo: 1000 }),
+      ],
+    ])("accepts %s maintenance operations", async (_name, operation) => {
+      const result = await simulateTransaction(buildTx([operation()]));
+
+      expect(result.success).toBe(true);
+      expect(mockSimulate).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects transactions mixing Soroban and classic operations", async () => {
+      const xdr = buildTx([
+        invoke(),
+        StellarSdk.Operation.payment({
+          destination: StellarSdk.Keypair.random().publicKey(),
+          asset: StellarSdk.Asset.native(),
+          amount: "1",
+        }),
+      ]);
+
+      const result = await simulateTransaction(xdr);
+
+      expect(result).toMatchObject({
+        success: false,
+        code: "INVALID_OPERATION_COUNT",
+      });
+      expect(result.error).toContain("exactly one Soroban operation");
+      expect(mockSimulate).not.toHaveBeenCalled();
+    });
+
+    it("rejects transactions with more than one Soroban operation", async () => {
+      const result = await simulateTransaction(buildTx([invoke(), invoke()]));
+
+      expect(result).toMatchObject({
+        success: false,
+        code: "INVALID_OPERATION_COUNT",
+      });
+      expect(mockSimulate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("simulation cache", () => {
+    it("does not cache failed simulations", async () => {
+      mockSimulate.mockResolvedValue({
+        id: "test",
+        _parsed: true,
+        latestLedger: 101,
+        events: [],
+        error: "contract panic",
+      });
+
+      const failed = await simulateTransaction(SOROBAN_INVOKE_XDR);
+      expect(failed.success).toBe(false);
+
+      mockSimulate.mockResolvedValue(success());
+      const retried = await simulateTransaction(SOROBAN_INVOKE_XDR);
+
+      expect(retried.success).toBe(true);
+      expect(mockSimulate).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not cache a restoration-required failure", async () => {
+      mockSimulate.mockResolvedValue({
+        ...success([dataKey]),
+        restorePreamble: {
+          minResourceFee: "100",
+          transactionData: new StellarSdk.SorobanDataBuilder().setReadWrite([
+            dataKey,
+          ]),
+        },
+      });
+
+      const restoreRequired = await simulateTransaction(SOROBAN_INVOKE_XDR);
+      expect(restoreRequired).toMatchObject({
+        success: false,
+        code: "SIMULATION_RESTORE_REQUIRED",
+      });
+
+      mockSimulate.mockResolvedValue(success([dataKey]));
+      const retried = await simulateTransaction(SOROBAN_INVOKE_XDR);
+
+      expect(retried.success).toBe(true);
+      expect(retried.cacheHit).toBeUndefined();
+      expect(mockSimulate).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not leak fee-bump flags into the cached inner result", async () => {
+      mockSimulate.mockResolvedValue(success([], 101));
+
+      const inner = await simulateTransaction(SOROBAN_INVOKE_XDR);
+      expect(inner.success).toBe(true);
+
+      const feeBumpXdr = StellarSdk.TransactionBuilder.buildFeeBumpTransaction(
+        StellarSdk.Keypair.random(),
+        "200",
+        StellarSdk.TransactionBuilder.fromXDR(
+          SOROBAN_INVOKE_XDR,
+          StellarSdk.Networks.TESTNET,
+        ) as StellarSdk.Transaction,
+        StellarSdk.Networks.TESTNET,
+      ).toXDR();
+
+      const bumped = await simulateTransaction(feeBumpXdr);
+      expect(bumped.feeBump).toBe(true);
+
+      const cached = await getCache().get<Record<string, unknown>>(
+        buildCacheKey({ xdr: SOROBAN_INVOKE_XDR, network: "testnet" }),
+      );
+      expect(cached?.feeBump).toBeUndefined();
+
+      const cachedInner = await simulateTransaction(SOROBAN_INVOKE_XDR);
+      expect(cachedInner.cacheHit).toBe(true);
+      expect(cachedInner.feeBump).toBeUndefined();
+    });
+
+    it("returns cache hits without mutating the cached entry", async () => {
+      mockSimulate.mockResolvedValue(success([], 101));
+      const first = await simulateTransaction(SOROBAN_INVOKE_XDR);
+      expect(first.success).toBe(true);
+
+      const cached = await getCache().get<Record<string, unknown>>(
+        buildCacheKey({ xdr: SOROBAN_INVOKE_XDR, network: "testnet" }),
+      );
+      expect(cached).toBeDefined();
+      expect(cached?.cacheHit).toBeUndefined();
+
+      const second = await simulateTransaction(SOROBAN_INVOKE_XDR);
+      expect(second.cacheHit).toBe(true);
+      expect(second).not.toBe(first);
+
+      const afterHit = await getCache().get<Record<string, unknown>>(
+        buildCacheKey({ xdr: SOROBAN_INVOKE_XDR, network: "testnet" }),
+      );
+      expect(afterHit?.cacheHit).toBeUndefined();
+      expect(mockSimulate).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("reports missing transaction data", async () => {
     mockSimulate.mockResolvedValue({
       ...success(),

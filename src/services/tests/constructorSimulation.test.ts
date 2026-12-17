@@ -8,6 +8,7 @@ import {
 import { simulateTransaction } from "../simulator";
 
 jest.mock("@config/stellar", () => ({
+  ...jest.requireActual("@config/stellar"),
   getNetworkConfig: jest.fn().mockReturnValue({
     networkPassphrase: "Test SDF Network ; September 2015",
   }),

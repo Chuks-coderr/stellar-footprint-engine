@@ -10,6 +10,7 @@ import {
   type ContractType,
 } from "./footprintParser";
 import { getNetworkConfig, getRpcServer, Network } from "../config/stellar";
+import { isSorobanOperation } from "../constants";
 import {
   AssetInfo,
   FootprintBreakdown,
@@ -163,9 +164,7 @@ export function extractEnvelopeFootprint(
         : undefined;
   if (!tx || !("sorobanData" in tx.ext)) return { readOnly: [], readWrite: [] };
   const hasSorobanOperation = tx.operations.some((operation) =>
-    ["invokeHostFunction", "extendFootprintTtl", "restoreFootprint"].includes(
-      operation.body.type,
-    ),
+    isSorobanOperation(operation.body.type),
   );
   if (!hasSorobanOperation) return { readOnly: [], readWrite: [] };
   const footprint = tx.ext.sorobanData.resources.footprint;

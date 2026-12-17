@@ -60,7 +60,7 @@ describe("footprint endpoints", () => {
     const response = await request(app)
       .post("/simulate")
       .send({
-        xdr: footprintTransaction(2, data, true).toXDR(),
+        xdr: footprintTransaction(1, data).toXDR(),
         network: "testnet",
       });
     expect(response.status).toBe(200);

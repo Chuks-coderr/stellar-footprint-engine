@@ -15,7 +15,9 @@ import {
 } from "./footprintParser";
 // import { calculateResourceFee } from "./feeEstimator"; // unused
 import {
+  ERROR_MESSAGES,
   ErrorCode,
+  isSorobanOperation,
   SIMULATION_CACHE_TTL_MS,
   TTL_WARNING_THRESHOLD_LEDGERS,
   TTL_EXTENSION_SAFETY_LEDGERS,
@@ -23,7 +25,8 @@ import {
 import metrics from "../middleware/metrics";
 import { buildCacheKey, getCache } from "../services/cache";
 import { getLatestLedger } from "../services/networkStatus";
-import { injectTraceHeaders, withSpan } from "../tracing";
+import { withSpan } from "../tracing";
+import { getRpcUrls, hedgedSimulate, simulateViaRpc } from "./rpcClient";
 import {
   AssetInfo,
   FootprintBreakdown,
@@ -39,8 +42,9 @@ import {
   AuthorizationLevel,
   SignerThresholdReport,
 } from "../types";
+import { isAbortError } from "../utils/abortError";
 import { rpcCircuitBreaker } from "../utils/circuitBreaker";
-import { withRetry } from "../utils/retry";
+import { isTransientError, RPC_MAX_RETRIES, withRetry } from "../utils/retry";
 import {
   sanitizeRpcError,
   type SanitizedRpcError,
@@ -174,14 +178,11 @@ function buildLedgerSequenceWarning(
   ledgerSequence: number | undefined,
   latestLedger: number | undefined,
 ): string | undefined {
-  if (
-    ledgerSequence !== undefined &&
-    latestLedger !== undefined &&
-    latestLedger - ledgerSequence > 100
-  ) {
-    return `ledgerSequence ${ledgerSequence} is more than 100 ledgers behind latest ledger ${latestLedger}.`;
+  if (ledgerSequence === undefined) return undefined;
+  if (latestLedger === undefined) {
+    return `ledgerSequence ${ledgerSequence} cannot be enforced: Soroban RPC simulates against the latest ledger.`;
   }
-  return undefined;
+  return `ledgerSequence ${ledgerSequence} cannot be enforced: Soroban RPC simulated against latest ledger ${latestLedger}.`;
 }
 
 /**
@@ -421,9 +422,8 @@ export async function simulateTransaction(
     try {
       currentLedger = await getLatestLedger(network);
     } catch {
-      cached.cacheHit = true;
       metrics.recordCacheHit("simulation");
-      return cached;
+      return { ...cached, cacheHit: true };
     }
     if (
       cached.cachedAtLedger !== undefined &&
@@ -432,230 +432,239 @@ export async function simulateTransaction(
       await cache.delete(cacheKey);
       metrics.recordCacheMiss("simulation");
     } else {
-      cached.cacheHit = true;
       metrics.recordCacheHit("simulation");
-      return cached;
+      return { ...cached, cacheHit: true };
     }
   } else {
     metrics.recordCacheMiss("simulation");
   }
 
-  const result = await singleflight.do<SimulateResult>(cacheKey, async () => {
-    // getNetworkConfig and getRpcServer are called inside the try block so that
-    // synchronous throws (e.g. missing RPC URL) are caught by the caller's
-    // error handler rather than propagating as unhandled rejections.
-    let server: StellarSdk.rpc.Server;
-    let networkPassphrase: string;
-    let tx: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction;
+  const result = await singleflight.do<SimulateResult>(
+    cacheKey,
+    async (sharedSignal) => {
+      // getNetworkConfig and getRpcServer are called inside the try block so that
+      // synchronous throws (e.g. missing RPC URL) are caught by the caller's
+      // error handler rather than propagating as unhandled rejections.
+      let server: StellarSdk.rpc.Server;
+      let networkPassphrase: string;
+      let tx: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction;
 
-    let upgradedFromV0 = false;
+      let upgradedFromV0 = false;
 
-    try {
-      ({ networkPassphrase } = getNetworkConfig(network));
-      server = getRpcServer(network);
-      tx = StellarSdk.TransactionBuilder.fromXDR(xdr, networkPassphrase);
-    } catch (err) {
-      throw err;
-    }
-
-    // Upgrade v0 envelopes to v1 before simulation
-    if (
-      !(tx instanceof StellarSdk.FeeBumpTransaction) &&
-      tx.toEnvelope().type === "envelopeTypeTxV0"
-    ) {
-      tx = StellarSdk.TransactionBuilder.cloneFrom(
-        tx as StellarSdk.Transaction,
-      ).build();
-      upgradedFromV0 = true;
-    }
-
-    if (tx instanceof StellarSdk.FeeBumpTransaction) {
-      const innerTx = tx.innerTransaction;
-      const innerXdr = innerTx.toXDR();
-      const result = await simulateTransaction(
-        innerXdr,
-        network,
-        signal,
-        ledgerSequence,
-        maxLedgerAge,
-      );
-      result.feeBump = true;
-      return result;
-    }
-
-    // Reject classic (non-Soroban) transactions before hitting the RPC
-    const hasSorobanOp = (tx as StellarSdk.Transaction).operations.some(
-      (op) => op.type === "invokeHostFunction",
-    );
-    if (!hasSorobanOp) {
-      return {
-        success: false,
-        type: "invalid_transaction" as const,
-        error:
-          "Transaction must contain a Soroban operation (invokeHostFunction).",
-        code: ErrorCode.TRANSACTION_MISSING_SOROBAN_OPERATION,
-      };
-    }
-
-    interface SimulateOptions {
-      signal?: AbortSignal;
-      includeEvents?: boolean;
-      ledger?: number;
-      cpuInstructions: number;
-      headers?: Record<string, string>;
-    }
-    const rpcHeaders = injectTraceHeaders();
-    const simOptions: SimulateOptions = {
-      signal,
-      includeEvents: true,
-      cpuInstructions: 0,
-      ...(Object.keys(rpcHeaders).length > 0 ? { headers: rpcHeaders } : {}),
-    };
-    if (ledgerSequence !== undefined) {
-      simOptions.ledger = ledgerSequence;
-    }
-
-    let response;
-    try {
-      response = await withRetry(
-        () =>
-          rpcCircuitBreaker.call(() =>
-            withSpan(
-              "rpc.simulateTransaction",
-              () =>
-                server.simulateTransaction(
-                  tx as StellarSdk.Transaction,
-                  simOptions as Parameters<
-                    typeof server.simulateTransaction
-                  >[1],
-                ),
-              { "stellar.network": network },
-            ),
-          ),
-        `simulateTransaction:${network}`,
-      );
-    } catch (err) {
-      metrics.recordRpcError(network, "simulate_transaction_failure");
-      throw err;
-    }
-
-    if (StellarSdk.rpc.Api.isSimulationError(response)) {
-      const sanitized: SanitizedRpcError = sanitizeRpcError(response.error);
-      let errorCode = ErrorCode.RPC_SIMULATION_ERROR;
-      if (sanitized.resourceExceeded) {
-        errorCode = ErrorCode.RESOURCE_LIMIT_EXCEEDED;
+      try {
+        ({ networkPassphrase } = getNetworkConfig(network));
+        server = getRpcServer(network);
+        tx = StellarSdk.TransactionBuilder.fromXDR(xdr, networkPassphrase);
+      } catch (err) {
+        throw err;
       }
-      return {
-        success: false,
-        type: "simulation_error" as const,
-        error: sanitized.message,
-        remediation: sanitized.remediation,
-        resourceExceeded: sanitized.resourceExceeded,
-        code: errorCode,
-        raw: response,
-      };
-    }
 
-    if (StellarSdk.rpc.Api.isSimulationRestore(response)) {
-      const data = response.transactionData.build().resources.footprint;
-      const restoreData =
-        response.restorePreamble.transactionData.build().resources.footprint;
-      const keys = [
-        ...data.readOnly,
-        ...data.readWrite,
-        ...restoreData.readOnly,
-        ...restoreData.readWrite,
-      ];
-      const ttl = await fetchTtlInfo(
+      // Upgrade v0 envelopes to v1 before simulation
+      if (
+        !(tx instanceof StellarSdk.FeeBumpTransaction) &&
+        tx.toEnvelope().type === "envelopeTypeTxV0"
+      ) {
+        tx = StellarSdk.TransactionBuilder.cloneFrom(
+          tx as StellarSdk.Transaction,
+        ).build();
+        upgradedFromV0 = true;
+      }
+
+      if (tx instanceof StellarSdk.FeeBumpTransaction) {
+        const innerTx = tx.innerTransaction;
+        const innerXdr = innerTx.toXDR();
+        const inner = await simulateTransaction(
+          innerXdr,
+          network,
+          sharedSignal,
+          ledgerSequence,
+          maxLedgerAge,
+        );
+        const { cacheHit: _cacheHit, ...innerResult } = inner;
+        return { ...innerResult, feeBump: true };
+      }
+
+      // Reject non-Soroban and multi-operation envelopes before hitting the RPC
+      const operations = (tx as StellarSdk.Transaction).operations;
+      const sorobanOps = operations.filter((op) => isSorobanOperation(op.type));
+      if (sorobanOps.length === 0) {
+        return {
+          success: false,
+          type: "invalid_transaction" as const,
+          error: ERROR_MESSAGES.TRANSACTION_MISSING_SOROBAN_OPERATION,
+          code: ErrorCode.TRANSACTION_MISSING_SOROBAN_OPERATION,
+        };
+      }
+      if (operations.length !== 1 || sorobanOps.length !== 1) {
+        return {
+          success: false,
+          type: "invalid_transaction" as const,
+          error: `${ERROR_MESSAGES.INVALID_OPERATION_COUNT}; received ${operations.length} operation(s).`,
+          code: ErrorCode.INVALID_OPERATION_COUNT,
+        };
+      }
+
+      // Hedging only pays off with a second endpoint to speculate against.
+      const poolUrls = getRpcUrls(network);
+      const hedge = poolUrls.length > 1;
+      const simulate = () =>
+        withSpan(
+          "rpc.simulateTransaction",
+          () =>
+            hedge
+              ? hedgedSimulate(tx, network, {
+                  signal: sharedSignal,
+                  ledgerSequence,
+                })
+              : simulateViaRpc(tx, network, {
+                  signal: sharedSignal,
+                  ledgerSequence,
+                }),
+          { "stellar.network": network },
+        );
+
+      let response;
+      try {
+        response = await withRetry(
+          () => rpcCircuitBreaker.call(simulate),
+          `simulateTransaction:${network}`,
+          // rpcClient already retries across the endpoint pool; a second retry
+          // loop would multiply attempts against a degraded network.
+          poolUrls.length > 0 ? 0 : RPC_MAX_RETRIES,
+          { isRetryable: (err) => !isAbortError(err) && isTransientError(err) },
+        );
+      } catch (err) {
+        metrics.recordRpcError(network, "simulate_transaction_failure");
+        throw err;
+      }
+
+      if (StellarSdk.rpc.Api.isSimulationError(response)) {
+        const sanitized: SanitizedRpcError = sanitizeRpcError(response.error);
+        let errorCode = ErrorCode.RPC_SIMULATION_ERROR;
+        if (sanitized.resourceExceeded) {
+          errorCode = ErrorCode.RESOURCE_LIMIT_EXCEEDED;
+        }
+        return {
+          success: false,
+          type: "simulation_error" as const,
+          error: sanitized.message,
+          remediation: sanitized.remediation,
+          resourceExceeded: sanitized.resourceExceeded,
+          code: errorCode,
+          raw: response,
+        };
+      }
+
+      if (StellarSdk.rpc.Api.isSimulationRestore(response)) {
+        const data = response.transactionData.build().resources.footprint;
+        const restoreData =
+          response.restorePreamble.transactionData.build().resources.footprint;
+        const keys = [
+          ...data.readOnly,
+          ...data.readWrite,
+          ...restoreData.readOnly,
+          ...restoreData.readWrite,
+        ];
+        const ttl = await fetchTtlInfo(
+          server,
+          [...new Set(keys.map((key) => key.toXDR("base64")))],
+          response,
+        );
+        const ttlWarnings = buildTtlWarnings(ttl);
+        return {
+          success: false,
+          type: "restoration_required",
+          error:
+            "Transaction requires ledger entry restoration before simulation.",
+          code: ErrorCode.SIMULATION_RESTORE_REQUIRED,
+          ttl,
+          ttlWarnings,
+          warnings: ttlWarnings,
+          cost: {
+            cpuInsns: "0",
+            memBytes: "0",
+            ttlExtension: recommendTtlExtension(ttl),
+          },
+          raw: response,
+        };
+      }
+
+      if (!response.transactionData) {
+        return {
+          success: false,
+          error:
+            "Simulation succeeded but transactionData is missing; cannot extract footprint.",
+          code: ErrorCode.SIMULATION_DATA_MISSING,
+          raw: response,
+        };
+      }
+      const responseCost = (
+        response as StellarSdk.rpc.Api.SimulateTransactionSuccessResponse & {
+          cost?: { cpuInsns: string; memBytes: string };
+        }
+      ).cost;
+      const processed = await _processSimulationResult(
         server,
-        [...new Set(keys.map((key) => key.toXDR("base64")))],
+        response.transactionData.build(),
+        responseCost,
         response,
+        tx,
+        network,
       );
-      const ttlWarnings = buildTtlWarnings(ttl);
-      return {
-        success: false,
-        type: "restoration_required",
-        error:
-          "Transaction requires ledger entry restoration before simulation.",
-        code: ErrorCode.SIMULATION_RESTORE_REQUIRED,
-        ttl,
-        ttlWarnings,
-        warnings: ttlWarnings,
-        cost: {
-          cpuInsns: "0",
-          memBytes: "0",
-          ttlExtension: recommendTtlExtension(ttl),
-        },
-        raw: response,
-      };
-    }
-
-    if (!response.transactionData) {
-      return {
-        success: false,
-        error:
-          "Simulation succeeded but transactionData is missing; cannot extract footprint.",
-        code: ErrorCode.SIMULATION_DATA_MISSING,
-        raw: response,
-      };
-    }
-    const responseCost = (
-      response as StellarSdk.rpc.Api.SimulateTransactionSuccessResponse & {
-        cost?: { cpuInsns: string; memBytes: string };
+      if (processed.success === false) {
+        return processed as SimulateResult;
       }
-    ).cost;
-    const processed = await _processSimulationResult(
-      server,
-      response.transactionData.build(),
-      responseCost,
-      response,
-      tx,
-      network,
-    );
-    if (processed.success === false) {
-      return processed as SimulateResult;
-    }
-    const ttl = processed.ttl ?? {};
-    const ttlWarnings = buildTtlWarnings(ttl);
-    const ledgerWarning = buildLedgerSequenceWarning(
-      ledgerSequence,
-      response.latestLedger,
-    );
-    const ttlExtension = recommendTtlExtension(ttl);
-    return {
-      ...processed,
-      success: true,
-      cost: {
-        cpuInsns: responseCost?.cpuInsns ?? "0",
-        memBytes: responseCost?.memBytes ?? "0",
-        ...(ttlExtension ? { ttlExtension } : {}),
-      },
-      ttlWarnings,
-      warnings: [...ttlWarnings, ...(ledgerWarning ? [ledgerWarning] : [])],
-      raw: response,
-      upgradedFromV0: upgradedFromV0 || undefined,
-      diagnosticEvents: (response.events ?? []).map((event) =>
-        event.toXDR("base64"),
-      ),
-    };
-  });
+      const ttl = processed.ttl ?? {};
+      const ttlWarnings = buildTtlWarnings(ttl);
+      const ledgerWarning = buildLedgerSequenceWarning(
+        ledgerSequence,
+        response.latestLedger,
+      );
+      const ttlExtension = recommendTtlExtension(ttl);
+      return {
+        ...processed,
+        success: true,
+        cost: {
+          cpuInsns: responseCost?.cpuInsns ?? "0",
+          memBytes: responseCost?.memBytes ?? "0",
+          ...(ttlExtension ? { ttlExtension } : {}),
+        },
+        ttlWarnings,
+        warnings: [...ttlWarnings, ...(ledgerWarning ? [ledgerWarning] : [])],
+        raw: response,
+        upgradedFromV0: upgradedFromV0 || undefined,
+        diagnosticEvents: (response.events ?? []).map((event) =>
+          event.toXDR("base64"),
+        ),
+      };
+    },
+    signal,
+  );
 
-  // Tag result with current ledger for drift-based invalidation, then write
-  // to both L1 and L2 cache tiers
-  if (result.success) {
-    try {
-      result.cachedAtLedger = await getLatestLedger(network);
-    } catch {
-      // ignore — cache without ledger tag
-    }
+  // Only successful simulations are cacheable: a failure such as
+  // SIMULATION_RESTORE_REQUIRED is tied to the ledger it was observed at and
+  // would otherwise be replayed for the whole TTL after the entry is restored.
+  if (!result.success) {
+    return result;
   }
+
+  let cachedAtLedger: number | undefined;
+  try {
+    cachedAtLedger = await getLatestLedger(network);
+  } catch {
+    // ignore — cache without ledger tag
+  }
+
+  const { cacheHit: _cacheHit, ...cacheable } = result;
+  const entry =
+    cachedAtLedger === undefined ? cacheable : { ...cacheable, cachedAtLedger };
   const cacheTtlMs = parseInt(process.env.CACHE_TTL_MS || "60000", 10);
-  await withSpan("cache.set", () => cache.set(cacheKey, result, cacheTtlMs), {
+  await withSpan("cache.set", () => cache.set(cacheKey, entry, cacheTtlMs), {
     "cache.key": cacheKey,
     "cache.backend": cache.backend,
   });
 
-  return result;
+  return cachedAtLedger === undefined ? result : { ...result, cachedAtLedger };
 }
 
 export function simulateDryRun(

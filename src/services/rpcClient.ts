@@ -1,6 +1,6 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 
-import { getRpcServer, Network } from "../config/stellar";
+import { getRpcHeaders, getRpcServer, Network } from "../config/stellar";
 import {
   ErrorCode,
   RPC_DIAGNOSTIC_EVENT_TRUNCATION_LIMIT,
@@ -8,6 +8,8 @@ import {
   RPC_PAYLOAD_WARN_BYTES,
 } from "../constants";
 import metrics from "../middleware/metrics";
+import { injectTraceHeaders } from "../tracing";
+import { createAbortError, isAbortError } from "../utils/abortError";
 import { logger } from "../utils/logger";
 import {
   isTransientError,
@@ -181,9 +183,14 @@ export function selectRpcEndpoint(network: Network): string | undefined {
   const now = Date.now();
   const states = urls.map((url) => getOrCreateEndpoint(network, url));
 
+  // Penalized endpoints only take traffic when every provider is penalized;
+  // a fresh endpoint's default latency must not make a failing one look better.
+  const healthy = states.filter((state) => state.penalizedUntil <= now);
+  const candidates = healthy.length > 0 ? healthy : states;
+
   // Weight is inversely proportional to effective latency.
   let totalWeight = 0;
-  const weights = states.map((state) => {
+  const weights = candidates.map((state) => {
     const weight = 1 / Math.max(effectiveLatency(state, now), 1);
     totalWeight += weight;
     return weight;
@@ -193,16 +200,16 @@ export function selectRpcEndpoint(network: Network): string | undefined {
   // the endpoint with the highest accumulator, then subtract the total.
   let selectedIndex = 0;
   let best = -Infinity;
-  for (let i = 0; i < states.length; i++) {
-    states[i].currentWeight += weights[i];
-    if (states[i].currentWeight > best) {
-      best = states[i].currentWeight;
+  for (let i = 0; i < candidates.length; i++) {
+    candidates[i].currentWeight += weights[i];
+    if (candidates[i].currentWeight > best) {
+      best = candidates[i].currentWeight;
       selectedIndex = i;
     }
   }
-  states[selectedIndex].currentWeight -= totalWeight;
+  candidates[selectedIndex].currentWeight -= totalWeight;
 
-  const selected = states[selectedIndex];
+  const selected = candidates[selectedIndex];
   debugLog(
     `network=${network} selected=${sanitizeRpcUrl(selected.url)} ` +
       `avgLatency=${effectiveLatency(selected, now).toFixed(1)}ms ` +
@@ -428,6 +435,174 @@ function extractHttpInfo(err: unknown): {
   return { status, retryAfter: retryAfter ?? undefined };
 }
 
+/** Options shared by every Soroban `simulateTransaction` transport. */
+export interface SimulateRpcOptions {
+  /** Caller abort signal, forwarded to the underlying HTTP request. */
+  signal?: AbortSignal;
+  /**
+   * Requested ledger. Soroban RPC always simulates against the latest ledger,
+   * so this only feeds cache keys and warnings — it is never sent on the wire.
+   */
+  ledgerSequence?: number;
+  /** Extra headers merged over `STELLAR_RPC_HEADERS` and the trace context. */
+  headers?: Record<string, string>;
+}
+
+let rpcRequestId = 0;
+
+interface JsonRpcEnvelope {
+  result?: StellarSdk.rpc.Api.RawSimulateTransactionResponse;
+  error?: { code: number; message: string };
+}
+
+interface CancelTokenLike {
+  promise: Promise<void>;
+  reason?: string;
+  throwIfRequested: () => void;
+}
+
+/**
+ * The SDK fetch client replaces `config.signal` with its own controller, so a
+ * caller's `AbortSignal` only reaches the socket through a cancel token.
+ */
+function createCancelToken(signal?: AbortSignal): {
+  token?: CancelTokenLike;
+  dispose: () => void;
+} {
+  if (!signal) return { dispose: () => undefined };
+
+  let cancel!: () => void;
+  const token: CancelTokenLike = {
+    promise: new Promise<void>((resolve) => {
+      cancel = resolve;
+    }),
+    reason: undefined,
+    throwIfRequested: () => {
+      if (signal.aborted) throw createAbortError();
+    },
+  };
+
+  const onAbort = () => {
+    token.reason = "Request aborted";
+    cancel();
+  };
+
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  return {
+    token,
+    dispose: () => signal.removeEventListener("abort", onAbort),
+  };
+}
+
+/**
+ * Send `simulateTransaction` through the RPC server's HTTP client.
+ *
+ * The SDK's `Server.simulateTransaction` signature only accepts resource
+ * leeway, so per-request `AbortSignal` and headers can never reach the wire
+ * through it. Posting the JSON-RPC envelope directly keeps cancellation and
+ * `traceparent`/`STELLAR_RPC_HEADERS` propagation intact.
+ */
+export async function postSimulateTransaction(
+  server: StellarSdk.rpc.Server,
+  tx: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction,
+  options: SimulateRpcOptions = {},
+): Promise<StellarSdk.rpc.Api.SimulateTransactionResponse> {
+  if (options.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json",
+    ...getRpcHeaders(),
+    ...injectTraceHeaders(),
+    ...options.headers,
+  };
+
+  if (typeof server.httpClient?.post === "function") {
+    const { token, dispose } = createCancelToken(options.signal);
+    const requestConfig: {
+      headers: Record<string, string>;
+      cancelToken?: CancelTokenLike;
+    } = { headers };
+    if (token) requestConfig.cancelToken = token;
+
+    let response;
+    try {
+      response = await server.httpClient.post<JsonRpcEnvelope>(
+        server.serverURL.toString(),
+        {
+          jsonrpc: "2.0",
+          id: ++rpcRequestId,
+          method: "simulateTransaction",
+          params: { transaction: tx.toXDR() },
+        },
+        requestConfig,
+      );
+    } catch (error) {
+      throw options.signal?.aborted ? createAbortError() : error;
+    } finally {
+      dispose();
+    }
+
+    if (response.data?.error) {
+      throw Object.assign(new Error(response.data.error.message), {
+        code: response.data.error.code,
+        rpcError: response.data.error,
+      });
+    }
+    if (!response.data?.result) {
+      throw new Error("Malformed Soroban RPC response: missing result");
+    }
+    return StellarSdk.rpc.parseRawSimulation(response.data.result);
+  }
+
+  // Servers without an HTTP client (custom transports, test doubles) can only
+  // be driven through the SDK surface, which ignores signal and headers.
+  return server.simulateTransaction(tx);
+}
+
+async function callSimulate(
+  server: StellarSdk.rpc.Server,
+  network: Network,
+  url: string | undefined,
+  tx: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction,
+  options: SimulateRpcOptions,
+): Promise<StellarSdk.rpc.Api.SimulateTransactionResponse> {
+  const startedAt = Date.now();
+  try {
+    const response = guardPayloadSize(
+      await postSimulateTransaction(server, tx, options),
+    );
+    recordRpcCall(
+      network,
+      url ?? serverUrl(server),
+      Date.now() - startedAt,
+      false,
+    );
+    return response;
+  } catch (error) {
+    if (!isAbortError(error)) {
+      recordRpcCall(
+        network,
+        url ?? serverUrl(server),
+        Date.now() - startedAt,
+        true,
+      );
+    }
+    throw error;
+  }
+}
+
+function serverUrl(server: StellarSdk.rpc.Server): string {
+  return server.serverURL?.toString() ?? "";
+}
+
 /**
  * Simulate a transaction via RPC with automatic provider failover.
  *
@@ -441,21 +616,11 @@ function extractHttpInfo(err: unknown): {
 export async function simulateViaRpc(
   tx: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction,
   network: Network,
-  signal?: AbortSignal,
-  ledgerSequence?: number,
+  options: SimulateRpcOptions = {},
 ): Promise<StellarSdk.rpc.Api.SimulateTransactionResponse> {
-  const simOptions: Record<string, unknown> = { signal };
-  if (ledgerSequence !== undefined) {
-    simOptions.ledger = ledgerSequence;
-  }
-
   // No pool configured — use the default server without failover logic.
-  const hasPool = getRpcUrls(network).length > 0;
-  if (!hasPool) {
-    const server = getRpcServer(network);
-    return guardPayloadSize(
-      await server.simulateTransaction(tx, simOptions as never),
-    );
+  if (getRpcUrls(network).length === 0) {
+    return callSimulate(getRpcServer(network), network, undefined, tx, options);
   }
 
   let lastError: unknown;
@@ -463,22 +628,32 @@ export async function simulateViaRpc(
   for (let attempt = 0; attempt <= RPC_MAX_RETRIES; attempt++) {
     const selectedUrl = selectRpcEndpoint(network);
     if (!selectedUrl) {
-      const server = getRpcServer(network);
-      return server.simulateTransaction(tx, simOptions as never);
+      return callSimulate(
+        getRpcServer(network),
+        network,
+        undefined,
+        tx,
+        options,
+      );
     }
 
-    const server = getRpcServer(selectedUrl as Network);
+    const server = getRpcServer(selectedUrl);
     const startedAt = Date.now();
 
     try {
-      const response = await server.simulateTransaction(
+      const response = await callSimulate(
+        server,
+        network,
+        selectedUrl,
         tx,
-        simOptions as never,
+        options,
       );
       recordEndpointResult(network, selectedUrl, Date.now() - startedAt, false);
       return response;
     } catch (error) {
       lastError = error;
+      if (isAbortError(error)) throw error;
+
       const latency = Date.now() - startedAt;
       const { status, retryAfter } = extractHttpInfo(error);
 
@@ -508,12 +683,22 @@ export async function simulateViaRpc(
           continue;
         }
       } else {
-        recordEndpointResult(
-          network,
-          selectedUrl,
-          latency,
-          !isTransientError(error),
-        );
+        // No HTTP status means the provider never answered (DNS/TCP/TLS
+        // failure), unless the RPC node itself returned a JSON-RPC error.
+        const unreachable =
+          status === undefined &&
+          error instanceof Error &&
+          !("rpcError" in error);
+        const transient = unreachable || isTransientError(error);
+        recordEndpointResult(network, selectedUrl, latency, transient);
+
+        if (unreachable && attempt < RPC_MAX_RETRIES) {
+          logger.warn(
+            { network, url: sanitizeRpcUrl(selectedUrl), attempt: attempt + 1 },
+            "RPC provider unreachable; failing over to the next endpoint",
+          );
+          continue;
+        }
       }
 
       throw error;
@@ -527,7 +712,7 @@ export async function simulateViaRpc(
 // Adaptive Request Hedging (#hedging)
 // ---------------------------------------------------------------------------
 
-export interface HedgeOptions {
+export interface HedgeOptions extends SimulateRpcOptions {
   /** Override the primary RPC URL (defaults to selectRpcEndpoint). */
   primaryUrl?: string;
   /** Override the secondary/backup RPC URL (defaults to selectRpcEndpoint). */
@@ -555,122 +740,117 @@ export async function hedgedSimulate(
   options: HedgeOptions = {},
 ): Promise<StellarSdk.rpc.Api.SimulateTransactionResponse> {
   const delayMs = options.hedgeDelayMs ?? HEDGE_DELAY_MS;
+  if (options.signal?.aborted) throw createAbortError();
 
-  // Resolve endpoint URLs
   const primaryUrl = options.primaryUrl ?? selectRpcEndpoint(network);
-  const getSecondaryUrl = () =>
-    options.secondaryUrl ?? selectRpcEndpoint(network);
-
   const primaryAbort = new AbortController();
   const secondaryAbort = new AbortController();
 
-  // Helper: run a simulate call against a specific URL (or fall back to default
-  // server when no URL is available).
+  const onCallerAbort = () => {
+    primaryAbort.abort(createAbortError());
+    secondaryAbort.abort(createAbortError());
+  };
+  options.signal?.addEventListener("abort", onCallerAbort, { once: true });
+
+  let hedgeTimerId: ReturnType<typeof setTimeout> | undefined;
+
   function runSimulate(
     url: string | undefined,
     signal: AbortSignal,
   ): Promise<StellarSdk.rpc.Api.SimulateTransactionResponse> {
-    const server = url ? new StellarSdk.rpc.Server(url) : getRpcServer(network);
-    return server
-      .simulateTransaction(tx, { signal } as never)
-      .then(guardPayloadSize);
+    const startedAt = Date.now();
+    const server = url ? getRpcServer(url) : getRpcServer(network);
+    return callSimulate(server, network, url, tx, { ...options, signal }).then(
+      (res) => {
+        if (url) {
+          recordEndpointResult(network, url, Date.now() - startedAt, false);
+        }
+        return res;
+      },
+      (err) => {
+        if (url && !signal.aborted) {
+          recordEndpointResult(network, url, Date.now() - startedAt, true);
+        }
+        throw err;
+      },
+    );
   }
 
-  // 1. Start the primary request immediately.
-  const primaryStartedAt = Date.now();
-  const primaryPromise = runSimulate(primaryUrl, primaryAbort.signal).then(
-    (res) => {
-      if (primaryUrl) {
-        recordEndpointResult(
-          network,
-          primaryUrl,
-          Date.now() - primaryStartedAt,
-          false,
-        );
-      }
-      return res;
-    },
-    (err) => {
-      if (primaryUrl && !primaryAbort.signal.aborted) {
-        recordEndpointResult(
-          network,
-          primaryUrl,
-          Date.now() - primaryStartedAt,
-          true,
-        );
-      }
-      return Promise.reject(err);
-    },
-  );
+  const primaryPromise = runSimulate(primaryUrl, primaryAbort.signal);
 
-  // 2. After delayMs, dispatch a speculative backup request.
-  let hedgeTimerId: ReturnType<typeof setTimeout> | undefined;
-
+  // The backup fires after the hedge delay, or as soon as the primary fails:
+  // a provider that rejects immediately should not make the caller wait out
+  // the delay before the secondary is tried.
   const hedgedPromise =
     new Promise<StellarSdk.rpc.Api.SimulateTransactionResponse>(
       (resolve, reject) => {
-        hedgeTimerId = setTimeout(() => {
-          // Track that a hedge was fired.
+        let dispatched = false;
+        const fire = () => {
+          if (dispatched) return;
+          dispatched = true;
+          if (hedgeTimerId !== undefined) clearTimeout(hedgeTimerId);
           metrics.recordHedgedRequest("dispatched");
 
-          const secondaryUrl = getSecondaryUrl();
-          const secondaryStartedAt = Date.now();
-
+          const secondaryUrl =
+            options.secondaryUrl ?? selectRpcEndpoint(network);
           runSimulate(secondaryUrl, secondaryAbort.signal).then(
-            (res) => {
-              if (secondaryUrl) {
-                recordEndpointResult(
-                  network,
-                  secondaryUrl,
-                  Date.now() - secondaryStartedAt,
-                  false,
-                );
-              }
-              resolve(res);
-            },
-            (err) => {
-              if (secondaryUrl && !secondaryAbort.signal.aborted) {
-                recordEndpointResult(
-                  network,
-                  secondaryUrl,
-                  Date.now() - secondaryStartedAt,
-                  true,
-                );
-              }
-              reject(err);
-            },
+            resolve,
+            reject,
           );
-        }, delayMs);
+        };
 
-        // If primary completes before the timer fires, cancel the timer so we
-        // never fire an unnecessary hedge.
-        primaryPromise.then(
-          () => clearTimeout(hedgeTimerId),
-          () => clearTimeout(hedgeTimerId),
-        );
+        hedgeTimerId = setTimeout(fire, delayMs);
+        primaryPromise.catch(() => fire());
       },
     );
 
-  // 3. Race both: whichever resolves first wins.
-  return Promise.race([
-    primaryPromise.then((result) => {
-      // Primary won — cancel any in-flight hedge.
-      secondaryAbort.abort();
-      return result;
-    }),
-    hedgedPromise.then((result) => {
-      // Hedge won — cancel the slower primary.
-      primaryAbort.abort();
-      metrics.recordHedgedRequest("won");
-      return result;
-    }),
-  ]).catch((err) => {
-    // Ensure both sides are cleaned up before re-throwing.
+  const callerAborted = new Promise<never>((_, reject) => {
+    options.signal?.addEventListener(
+      "abort",
+      () => reject(createAbortError()),
+      {
+        once: true,
+      },
+    );
+  });
+
+  // A failed primary is not a failed simulation: the backup decides instead.
+  let settled = false;
+  const outcome = new Promise<StellarSdk.rpc.Api.SimulateTransactionResponse>(
+    (resolve, reject) => {
+      primaryPromise.then(
+        (result) => {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        },
+        () => undefined,
+      );
+      hedgedPromise.then(
+        (result) => {
+          if (settled) return;
+          settled = true;
+          primaryAbort.abort();
+          metrics.recordHedgedRequest("won");
+          resolve(result);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        },
+      );
+    },
+  );
+
+  try {
+    return await Promise.race([outcome, callerAborted]);
+  } finally {
+    if (hedgeTimerId !== undefined) clearTimeout(hedgeTimerId);
+    options.signal?.removeEventListener("abort", onCallerAbort);
     primaryAbort.abort();
     secondaryAbort.abort();
-    if (hedgeTimerId !== undefined) clearTimeout(hedgeTimerId);
-    throw err;
-  });
+  }
 }
 
 /**

@@ -25,7 +25,9 @@ export const es = {
   INVALID_LEDGER_SEQUENCE: "ledgerSequence debe ser un entero positivo",
   BATCH_SIZE_EXCEEDED: "El tamaño del lote superó el límite máximo permitido",
   TRANSACTION_MISSING_SOROBAN_OPERATION:
-    "La transacción debe contener una operación Soroban (invokeHostFunction).",
+    "La transacción debe contener una operación Soroban (invokeHostFunction, extendFootprintTtl o restoreFootprint).",
+  INVALID_OPERATION_COUNT:
+    "Las transacciones Soroban deben contener exactamente una operación Soroban",
   RPC_SIMULATION_ERROR: "La simulación de la transacción falló",
   SIMULATION_RESTORE_REQUIRED:
     "La simulación requiere restauración de entradas del ledger",

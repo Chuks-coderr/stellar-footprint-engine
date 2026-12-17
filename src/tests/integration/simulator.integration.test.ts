@@ -1,3 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+import {
+  context,
+  propagation,
+  ROOT_CONTEXT,
+  trace,
+  type Context,
+} from "@opentelemetry/api";
+import { core } from "@opentelemetry/sdk-node";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import express from "express";
 import request from "supertest";
@@ -96,7 +106,7 @@ describe("simulateTransaction Integration Tests", () => {
     );
 
     it.each([2, 5, 10])(
-      "matches the complete RPC footprint for %i mixed invocations",
+      "matches the complete RPC footprint for %i deduplicated keys",
       async (count) => {
         const keys = Array.from({ length: count }, (_, i) =>
           contractDataKey(i + 1),
@@ -106,7 +116,7 @@ describe("simulateTransaction Integration Tests", () => {
           .setReadOnly([...keys].reverse().concat([shared, keys[0]]))
           .setReadWrite([shared, shared]);
         mockRpc.configure({ transactionData: data.build().toXDR("base64") });
-        const tx = footprintTransaction(count, data, true);
+        const tx = footprintTransaction(1, data);
         const result = await simulateTransaction(tx.toXDR(), "testnet");
         expect(result.success).toBe(true);
         expect(result.rawFootprint).toEqual({
@@ -309,6 +319,194 @@ describe("simulateTransaction Integration Tests", () => {
 
       expect(result.cost?.cpuInsns).toBeDefined();
       expect(result.cost?.memBytes).toBeDefined();
+    });
+  });
+
+  /**
+   * Exercises the production transport end to end: the JSON-RPC request must
+   * leave through the provider's HTTP client (not the SDK shortcut) so that
+   * cancellation reaches the wire.
+   */
+  describe("RPC transport", () => {
+    const RAW_SUCCESS = {
+      transactionData: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      minResourceFee: "100000",
+      cost: { cpuInsns: "100000", memBytes: "100000" },
+      events: [],
+      latestLedger: 1000,
+    };
+
+    let transport: import("http").Server;
+    let transportUrl: string;
+    let delayMs = 0;
+    let received: Array<{
+      headers: Record<string, unknown>;
+      body?: { id?: number; method?: string; params?: unknown };
+    }>;
+    let abortedEarly = 0;
+
+    // Minimal tracer provider so `injectTraceHeaders` has a real span context
+    // to serialise; the OpenTelemetry SDK itself is not initialised in tests.
+    const spanContext = {
+      traceId: "0af7651916cd43dd8448eb211c80319c",
+      spanId: "b7ad6b7169203331",
+      traceFlags: 1,
+    };
+
+    beforeAll(async () => {
+      // Without the OTel SDK the API falls back to a no-op context manager, so
+      // register a real one to exercise the propagation path.
+      const storage = new AsyncLocalStorage<Context>();
+      context.setGlobalContextManager({
+        active: () => storage.getStore() ?? ROOT_CONTEXT,
+        with: (
+          ctx: Context,
+          fn: (...args: unknown[]) => unknown,
+          thisArg?: unknown,
+          ...args: unknown[]
+        ) => storage.run(ctx, () => fn.apply(thisArg, args)),
+        bind: (_ctx: Context, target: unknown) => target,
+        enable: () => undefined,
+        disable: () => undefined,
+      } as never);
+
+      const fakeSpan = {
+        spanContext: () => spanContext,
+        isRecording: () => true,
+        setAttribute: () => fakeSpan,
+        setAttributes: () => fakeSpan,
+        addEvent: () => fakeSpan,
+        addLink: () => fakeSpan,
+        addLinks: () => fakeSpan,
+        setStatus: () => fakeSpan,
+        updateName: () => fakeSpan,
+        recordException: () => undefined,
+        end: () => undefined,
+      };
+      const fakeTracer = {
+        startSpan: () => fakeSpan,
+        startActiveSpan: (...args: unknown[]) => {
+          const fn = args[args.length - 1] as (span: unknown) => unknown;
+          return context.with(
+            trace.setSpan(context.active(), fakeSpan as never),
+            () => fn(fakeSpan),
+          );
+        },
+      };
+      trace.setGlobalTracerProvider({
+        getTracer: () => fakeTracer,
+      } as never);
+      propagation.setGlobalPropagator(
+        new core.W3CTraceContextPropagator() as never,
+      );
+
+      const app = express();
+      app.use(express.json({ limit: "10mb" }));
+      app.post("/", (req, res) => {
+        received.push({ headers: req.headers, body: req.body });
+        res.on("close", () => {
+          if (!res.writableEnded) abortedEarly += 1;
+        });
+        setTimeout(() => {
+          res.json({
+            jsonrpc: "2.0",
+            id: req.body?.id ?? 1,
+            result: RAW_SUCCESS,
+          });
+        }, delayMs);
+      });
+
+      transport = app.listen(0);
+      await new Promise<void>((resolve) =>
+        transport.once("listening", () => resolve()),
+      );
+      const address = transport.address();
+      if (typeof address === "string" || address === null) {
+        throw new Error("Failed to bind mock transport");
+      }
+      transportUrl = `http://127.0.0.1:${address.port}`;
+    });
+
+    afterAll(async () => {
+      await new Promise<void>((resolve) => transport.close(() => resolve()));
+    });
+
+    beforeEach(async () => {
+      received = [];
+      abortedEarly = 0;
+      delayMs = 0;
+      await getCache().flush();
+      process.env.TESTNET_RPC_URL = transportUrl;
+      process.env.ALLOW_HTTP = "true";
+      clearRpcPool();
+    });
+
+    it("sends simulateTransaction over the RPC HTTP client", async () => {
+      const xdr = createMinimalSorobanTxXdr();
+
+      const result = await simulateTransaction(xdr, "testnet");
+
+      const simulations = received.filter(
+        (entry) => entry.body?.method === "simulateTransaction",
+      );
+
+      expect(result.success).toBe(true);
+      expect(simulations).toHaveLength(1);
+      expect(simulations[0].body).toMatchObject({
+        jsonrpc: "2.0",
+        params: { transaction: xdr },
+      });
+      expect(simulations[0].headers["content-type"]).toContain(
+        "application/json",
+      );
+    });
+
+    it("sends trace context and configured provider headers on the wire", async () => {
+      process.env.STELLAR_RPC_HEADERS = JSON.stringify({
+        "x-api-key": "provider-key",
+      });
+      try {
+        const xdr = createMinimalSorobanTxXdr();
+
+        await simulateTransaction(xdr, "testnet");
+
+        const simulation = received.find(
+          (entry) => entry.body?.method === "simulateTransaction",
+        );
+        expect(simulation?.headers.traceparent).toBe(
+          "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        );
+        expect(simulation?.headers["x-api-key"]).toBe("provider-key");
+      } finally {
+        delete process.env.STELLAR_RPC_HEADERS;
+      }
+    });
+
+    it("cancels the in-flight RPC request when the caller aborts", async () => {
+      delayMs = 5_000;
+      const xdr = createMinimalSorobanTxXdr();
+      const controller = new AbortController();
+      const startedAt = Date.now();
+
+      const pending = simulateTransaction(
+        xdr,
+        "testnet",
+        controller.signal,
+      ).catch((error: Error) => error);
+      setTimeout(() => controller.abort(), 50);
+
+      const outcome = await pending;
+
+      expect(outcome).toMatchObject({ name: "AbortError" });
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(
+        received.filter(
+          (entry) => entry.body?.method === "simulateTransaction",
+        ),
+      ).toHaveLength(1);
+      // Give the socket a tick to report the client-side close.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(abortedEarly).toBeGreaterThan(0);
     });
   });
 });

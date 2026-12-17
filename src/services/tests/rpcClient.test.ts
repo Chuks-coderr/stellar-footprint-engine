@@ -8,6 +8,7 @@ import {
   HEDGE_DELAY_MS,
   hedgedSimulate,
   parseRpcUrls,
+  getRpcStats,
   recordEndpointResult,
   resetRpcPool,
   selectRpcEndpoint,
@@ -18,6 +19,14 @@ import { parseXdr } from "../xdrParser";
 jest.mock("../../config/stellar", () => ({
   ...jest.requireActual("../../config/stellar"),
   getRpcServer: jest.fn(),
+}));
+
+// The W3C context itself is OpenTelemetry's job; assert that our transport
+// merges whatever it injects into the outgoing RPC request.
+const TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+jest.mock("../../tracing", () => ({
+  ...jest.requireActual("../../tracing"),
+  injectTraceHeaders: jest.fn(() => ({ traceparent: TRACEPARENT })),
 }));
 
 const mockedGetRpcServer = stellarConfig.getRpcServer as jest.MockedFunction<
@@ -71,33 +80,160 @@ describe("rpcClient & xdrParser", () => {
   });
 
   describe("simulateViaRpc", () => {
-    it("forwards signal without ledger option when ledgerSequence is omitted", async () => {
+    it("falls back to the SDK surface for servers without an HTTP client", async () => {
       const tx = createSampleTx();
-      const controller = new AbortController();
       const fakeResponse = { id: "sim-1", latestLedger: 123 };
       mockSimulateTransaction.mockResolvedValue(fakeResponse);
 
-      const res = await simulateViaRpc(tx, "testnet", controller.signal);
+      const res = await simulateViaRpc(tx, "testnet");
 
       expect(res).toBe(fakeResponse);
-      expect(mockSimulateTransaction).toHaveBeenCalledWith(tx, {
+      expect(mockSimulateTransaction).toHaveBeenCalledWith(tx);
+    });
+
+    it("rejects an already-aborted signal before any RPC call", async () => {
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(
+        simulateViaRpc(createSampleTx(), "testnet", {
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(mockSimulateTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("simulateViaRpc — HTTP transport", () => {
+    const RAW_SUCCESS = {
+      transactionData: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      minResourceFee: "100000",
+      cost: { cpuInsns: "100000", memBytes: "100000" },
+      events: [],
+      latestLedger: 4242,
+    };
+
+    function httpServer(post: jest.Mock, url = "https://provider.example.com") {
+      return {
+        serverURL: new URL(url),
+        httpClient: { post },
+        simulateTransaction: jest.fn(),
+      } as unknown as StellarSdk.rpc.Server;
+    }
+
+    beforeEach(() => {
+      resetRpcPool();
+      process.env.TESTNET_RPC_URL = "https://provider.example.com";
+    });
+
+    afterEach(() => {
+      resetRpcPool();
+      delete process.env.TESTNET_RPC_URL;
+      delete process.env.STELLAR_RPC_HEADERS;
+    });
+
+    it("posts the JSON-RPC envelope with signal, configured headers and trace context", async () => {
+      const tx = createSampleTx();
+      const post = jest.fn().mockResolvedValue({
+        data: { jsonrpc: "2.0", id: 1, result: RAW_SUCCESS },
+      });
+      mockedGetRpcServer.mockReturnValue(httpServer(post));
+      process.env.STELLAR_RPC_HEADERS = '{"x-api-key":"secret"}';
+      const controller = new AbortController();
+
+      const res = await simulateViaRpc(tx, "testnet", {
         signal: controller.signal,
+        ledgerSequence: 900,
+      });
+
+      expect(res).toMatchObject({ _parsed: true, latestLedger: 4242 });
+      const [url, payload, config] = post.mock.calls[0];
+      expect(url).toBe("https://provider.example.com/");
+      expect(payload).toMatchObject({
+        jsonrpc: "2.0",
+        method: "simulateTransaction",
+      });
+      expect(payload.params).toEqual({ transaction: tx.toXDR() });
+      expect(config.cancelToken).toBeDefined();
+      expect(config.headers).toMatchObject({
+        "content-type": "application/json",
+        "x-api-key": "secret",
+        traceparent: TRACEPARENT,
       });
     });
 
-    it("includes ledger option when ledgerSequence is provided", async () => {
-      const tx = createSampleTx();
-      mockSimulateTransaction.mockResolvedValue({
-        id: "sim-hist",
-        latestLedger: 900,
-      });
+    it("cancels the in-flight request through the SDK cancel token", async () => {
+      const post = jest.fn(
+        (
+          _url: string,
+          _body: unknown,
+          config: { cancelToken?: { promise: Promise<void> } },
+        ) =>
+          new Promise((_resolve, reject) => {
+            config.cancelToken?.promise.then(() =>
+              reject(Object.assign(new Error("Request canceled"), {})),
+            );
+          }),
+      );
+      mockedGetRpcServer.mockReturnValue(httpServer(post as jest.Mock));
+      const controller = new AbortController();
 
-      await simulateViaRpc(tx, "mainnet", undefined, 900);
-
-      expect(mockSimulateTransaction).toHaveBeenCalledWith(tx, {
-        signal: undefined,
-        ledger: 900,
+      const pending = simulateViaRpc(createSampleTx(), "testnet", {
+        signal: controller.signal,
       });
+      setTimeout(() => controller.abort(), 10);
+
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    });
+
+    it("surfaces JSON-RPC errors instead of returning a malformed response", async () => {
+      const post = jest.fn().mockResolvedValue({
+        data: {
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32602, message: "bad params" },
+        },
+      });
+      mockedGetRpcServer.mockReturnValue(httpServer(post));
+
+      await expect(simulateViaRpc(createSampleTx(), "testnet")).rejects.toThrow(
+        "bad params",
+      );
+    });
+
+    it("records production simulation calls in getRpcStats()", async () => {
+      const post = jest.fn().mockResolvedValue({
+        data: { jsonrpc: "2.0", id: 1, result: RAW_SUCCESS },
+      });
+      mockedGetRpcServer.mockReturnValue(httpServer(post));
+      const before =
+        getRpcStats().find((entry) => entry.network === "testnet")?.requests ??
+        0;
+
+      await simulateViaRpc(createSampleTx(), "testnet");
+
+      const after =
+        getRpcStats().find((entry) => entry.network === "testnet")?.requests ??
+        0;
+      expect(after).toBeGreaterThan(before);
+    });
+
+    it("rejects oversized responses before they reach the caller", async () => {
+      const post = jest.fn().mockResolvedValue({
+        data: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            ...RAW_SUCCESS,
+            minResourceFee: "1".repeat(11 * 1024 * 1024),
+          },
+        },
+      });
+      mockedGetRpcServer.mockReturnValue(httpServer(post));
+
+      await expect(
+        simulateViaRpc(createSampleTx(), "testnet"),
+      ).rejects.toMatchObject({ code: "RPC_PAYLOAD_TOO_LARGE" });
     });
   });
 
@@ -299,6 +435,56 @@ describe("recordEndpointResult — custom penalty duration", () => {
         5_000,
       ),
     ).not.toThrow();
+  });
+});
+
+describe("selectRpcEndpoint — penalty handling", () => {
+  const originalUrl = process.env.TESTNET_RPC_URL;
+
+  beforeEach(() => resetRpcPool());
+  afterEach(() => {
+    resetRpcPool();
+    if (originalUrl === undefined) delete process.env.TESTNET_RPC_URL;
+    else process.env.TESTNET_RPC_URL = originalUrl;
+  });
+
+  it("skips a penalized provider while a healthy one is available", () => {
+    process.env.TESTNET_RPC_URL =
+      "https://primary.example.com,https://backup.example.com";
+    recordEndpointResult(
+      "testnet" as never,
+      "https://primary.example.com",
+      5,
+      true,
+    );
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      expect(selectRpcEndpoint("testnet" as never)).toBe(
+        "https://backup.example.com",
+      );
+    }
+  });
+
+  it("falls back to penalized providers when every provider is penalized", () => {
+    process.env.TESTNET_RPC_URL =
+      "https://primary.example.com,https://backup.example.com";
+    recordEndpointResult(
+      "testnet" as never,
+      "https://primary.example.com",
+      5,
+      true,
+    );
+    recordEndpointResult(
+      "testnet" as never,
+      "https://backup.example.com",
+      5,
+      true,
+    );
+
+    expect([
+      "https://primary.example.com",
+      "https://backup.example.com",
+    ]).toContain(selectRpcEndpoint("testnet" as never));
   });
 });
 
