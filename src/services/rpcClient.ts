@@ -175,8 +175,12 @@ function effectiveLatency(state: EndpointState, now: number): number {
  * Select the next endpoint for a network using latency-weighted round-robin.
  * Returns `undefined` when no endpoints are configured.
  */
-export function selectRpcEndpoint(network: Network): string | undefined {
-  const urls = getRpcUrls(network);
+export function selectRpcEndpoint(
+  network: Network,
+  excludeUrl?: string,
+): string | undefined {
+  const allUrls = getRpcUrls(network);
+  const urls = excludeUrl ? allUrls.filter((u) => u !== excludeUrl) : allUrls;
   if (urls.length === 0) return undefined;
   if (urls.length === 1) return urls[0];
 
@@ -778,6 +782,31 @@ export async function hedgedSimulate(
 
   const primaryPromise = runSimulate(primaryUrl, primaryAbort.signal);
 
+  const callerAborted = new Promise<never>((_, reject) => {
+    options.signal?.addEventListener(
+      "abort",
+      () => reject(createAbortError()),
+      {
+        once: true,
+      },
+    );
+  });
+
+  const canHedge =
+    options.secondaryUrl !== undefined
+      ? options.secondaryUrl !== primaryUrl
+      : new Set(getRpcUrls(network)).size >= 2;
+
+  if (!canHedge) {
+    try {
+      return await Promise.race([primaryPromise, callerAborted]);
+    } finally {
+      options.signal?.removeEventListener("abort", onCallerAbort);
+      primaryAbort.abort();
+      secondaryAbort.abort();
+    }
+  }
+
   // The backup fires after the hedge delay, or as soon as the primary fails:
   // a provider that rejects immediately should not make the caller wait out
   // the delay before the secondary is tried.
@@ -792,7 +821,7 @@ export async function hedgedSimulate(
           metrics.recordHedgedRequest("dispatched");
 
           const secondaryUrl =
-            options.secondaryUrl ?? selectRpcEndpoint(network);
+            options.secondaryUrl ?? selectRpcEndpoint(network, primaryUrl);
           runSimulate(secondaryUrl, secondaryAbort.signal).then(
             resolve,
             reject,
@@ -803,16 +832,6 @@ export async function hedgedSimulate(
         primaryPromise.catch(() => fire());
       },
     );
-
-  const callerAborted = new Promise<never>((_, reject) => {
-    options.signal?.addEventListener(
-      "abort",
-      () => reject(createAbortError()),
-      {
-        once: true,
-      },
-    );
-  });
 
   // A failed primary is not a failed simulation: the backup decides instead.
   let settled = false;

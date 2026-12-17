@@ -634,6 +634,8 @@ describe("hedgedSimulate — adaptive request hedging", () => {
     } as unknown as StellarSdk.rpc.Server);
 
     recordHedgedRequestMock = metrics.recordHedgedRequest as jest.Mock;
+    process.env.TESTNET_RPC_URL =
+      "https://provider-a.example.com,https://provider-b.example.com";
 
     // Use fake timers so we can control setTimeout without real waiting
     jest.useFakeTimers();
@@ -724,5 +726,54 @@ describe("hedgedSimulate — adaptive request hedging", () => {
 
     const result = await resultPromise;
     expect(result).toEqual(fakeResponsePrimary);
+  });
+
+  it("resolves with secondary when primary rejects at 20ms and secondary resolves at 100ms", async () => {
+    mockSimulate
+      .mockImplementationOnce(
+        () =>
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("503 Service Unavailable")), 20),
+          ),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve(fakeResponseSecondary), 100),
+          ),
+      );
+
+    const tx = createSampleTx();
+    const resultPromise = hedgedSimulate(tx, "testnet", {
+      primaryUrl: "https://provider-a.example.com",
+      secondaryUrl: "https://provider-b.example.com",
+    });
+
+    await jest.advanceTimersByTimeAsync(20);
+    await jest.advanceTimersByTimeAsync(100);
+
+    await expect(resultPromise).resolves.toEqual(fakeResponseSecondary);
+    expect(recordHedgedRequestMock).toHaveBeenCalledWith("dispatched");
+    expect(recordHedgedRequestMock).toHaveBeenCalledWith("won");
+  });
+
+  it("skips hedging on single-endpoint networks and does not fire a duplicate request", async () => {
+    process.env.TESTNET_RPC_URL = "https://single.example.com";
+    resetRpcPool();
+    mockSimulate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve(fakeResponsePrimary), HEDGE_DELAY_MS + 100),
+        ),
+    );
+
+    const tx = createSampleTx();
+    const resultPromise = hedgedSimulate(tx, "testnet");
+
+    await jest.advanceTimersByTimeAsync(HEDGE_DELAY_MS + 100);
+
+    await expect(resultPromise).resolves.toEqual(fakeResponsePrimary);
+    expect(mockSimulate).toHaveBeenCalledTimes(1);
+    expect(recordHedgedRequestMock).not.toHaveBeenCalledWith("dispatched");
   });
 });
