@@ -10,6 +10,7 @@ initTracing();
 
 const _startupBegin = process.hrtime.bigint();
 
+import crypto from "crypto";
 import path from "path";
 import zlib from "zlib";
 
@@ -125,8 +126,35 @@ function buildCorsOptions(): cors.CorsOptions {
     credentials: allowCredentials,
     maxAge: CORS_MAX_AGE_SECONDS,
     allowedHeaders: allowAuthorizationHeader
-      ? ["Content-Type", "Authorization", "X-API-Key", "X-Request-Id"]
-      : ["Content-Type", "X-API-Key", "X-Request-Id"],
+      ? [
+          "Content-Type",
+          "Authorization",
+          "X-API-Key",
+          "X-Admin-Key",
+          "X-Request-Id",
+          "If-None-Match",
+          "Cache-Control",
+          "Accept-Language",
+        ]
+      : [
+          "Content-Type",
+          "X-API-Key",
+          "X-Admin-Key",
+          "X-Request-Id",
+          "If-None-Match",
+          "Cache-Control",
+          "Accept-Language",
+        ],
+    exposedHeaders: [
+      "X-Cache",
+      "X-Simulation-Mode",
+      "X-Request-Id",
+      "ETag",
+      "Retry-After",
+      "RateLimit-Limit",
+      "RateLimit-Remaining",
+      "RateLimit-Reset",
+    ],
     optionsSuccessStatus: 204,
   };
 }
@@ -424,7 +452,29 @@ if (process.env.NODE_ENV !== "production") {
   }
 }
 
-app.get("/metrics", async (_req, res) => {
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+app.get("/metrics", async (req, res) => {
+  const metricsAuthToken =
+    process.env.METRICS_AUTH_TOKEN || process.env.ADMIN_API_KEY;
+
+  if (metricsAuthToken) {
+    const authHeader = req.headers.authorization ?? "";
+    const prefix = "Bearer ";
+    const provided = authHeader.startsWith(prefix)
+      ? authHeader.slice(prefix.length)
+      : "";
+    if (!provided || !constantTimeEquals(provided, metricsAuthToken)) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+  }
+
   try {
     res.set("Content-Type", "text/plain");
     res.end(await metrics.getMetrics());

@@ -14,7 +14,6 @@ export const en = {
   FORBIDDEN: "Forbidden",
   RATE_LIMIT_EXCEEDED: "Too many requests. Please try again later.",
   REQUEST_TIMEOUT: "Request timed out",
-  REQUEST_TIMED_OUT: "Request timed out",
   CONTENT_TYPE_INVALID: "Content-Type must be application/json",
   OPENAPI_SPEC_NOT_FOUND: "OpenAPI spec not found",
   INVALID_XDR: "Invalid XDR",
