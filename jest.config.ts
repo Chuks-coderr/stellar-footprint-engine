@@ -24,7 +24,6 @@ const config: Config = {
     "!src/**/*.test.ts",
     "!src/__tests__/**",
     "!src/tests/**",
-    "!src/cli/**",
   ],
   coverageDirectory: "coverage",
   coverageReporters: ["text", "lcov", "json-summary"],

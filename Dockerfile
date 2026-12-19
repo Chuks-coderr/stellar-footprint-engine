@@ -4,7 +4,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 # Enable corepack and activate pnpm
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10 --activate
 
 # Copy package manifests
 COPY package.json pnpm-lock.yaml ./
@@ -24,12 +24,12 @@ FROM builder AS dev
 CMD ["pnpm", "run", "dev"]
 
 # Stage 2: Production Dependencies
-FROM node:22-alpine AS prod-deps
+FROM node:22-bookworm-slim AS prod-deps
 
 WORKDIR /app
 
 # Enable corepack and activate pnpm
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10 --activate
 
 # Copy package manifests
 COPY package.json pnpm-lock.yaml ./
@@ -38,7 +38,7 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --prod --frozen-lockfile --ignore-scripts
 
 # Stage 3: Minimal Distroless Runtime
-FROM gcr.io/distroless/nodejs20-debian12 AS runtime
+FROM gcr.io/distroless/nodejs22-debian12 AS runtime
 
 WORKDIR /app
 
