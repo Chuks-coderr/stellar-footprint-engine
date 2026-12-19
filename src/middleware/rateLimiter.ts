@@ -471,3 +471,44 @@ export const feeRateLimiter = createTokenBucketLimiter({
   ),
   keyPrefix: "ratelimit:tb:fee",
 });
+
+// Issue #292 — rate limiter for the webhook job retry route (10 retries per minute per IP)
+const RETRY_RATE_LIMIT_MAX = 10;
+
+export const retryRateLimiter = rateLimit({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  max: RETRY_RATE_LIMIT_MAX,
+  standardHeaders: true,
+  legacyHeaders: true,
+  handler: (_req, res) => {
+    const retryAfter = Math.ceil(RATE_LIMIT_WINDOW_MS / 1000);
+    res.setHeader("Retry-After", retryAfter);
+    res.status(429).json({
+      success: false,
+      error: "Too Many Requests",
+      code: ErrorCode.RATE_LIMIT_EXCEEDED,
+      message: `Rate limit exceeded. Try again in ${retryAfter} seconds.`,
+      retryAfter,
+    });
+  },
+});
+
+/**
+ * requireScope — middleware that checks for a required API scope header.
+ * Expects `X-Api-Scope` to contain the given scope value.
+ * Sends 403 Forbidden if the header is absent or does not match.
+ */
+export function requireScope(scope: string) {
+  return (_req: Request, res: Response, next: NextFunction): void => {
+    const header = _req.headers["x-api-scope"];
+    if (!header || header !== scope) {
+      res.status(403).json({
+        success: false,
+        error: "Forbidden",
+        message: `Required API scope '${scope}' is missing or invalid.`,
+      });
+      return;
+    }
+    next();
+  };
+}
