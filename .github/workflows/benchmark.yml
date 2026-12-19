@@ -9,7 +9,7 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
 
 jobs:
@@ -117,20 +117,30 @@ jobs:
               .write();
 
             if (regressions.length > 0) {
-              const body = [
-                "### Performance Regression Detected (>10%)",
-                "",
-                "The following parser/serialization benchmarks degraded by more than **10%** compared to `main`:",
-                "",
-                table,
-              ].join("\n");
+              const isFork =
+                context.payload.pull_request?.head?.repo?.full_name !==
+                context.payload.repository?.full_name;
 
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
+              if (isFork) {
+                core.info(
+                  "Forked PR detected; skipping PR comment (see Job Summary for benchmark results)."
+                );
+              } else {
+                const body = [
+                  "### Performance Regression Detected (>10%)",
+                  "",
+                  "The following parser/serialization benchmarks degraded by more than **10%** compared to `main`:",
+                  "",
+                  table,
+                ].join("\n");
+
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  body,
+                });
+              }
 
               core.setFailed(
                 `Performance regression (>10%) detected in: ${regressions.map((r) => r.name).join(", ")}`

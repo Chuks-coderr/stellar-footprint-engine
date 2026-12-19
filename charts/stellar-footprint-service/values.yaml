@@ -39,12 +39,12 @@ podAnnotations:
 # -- Additional labels to add to pods
 podLabels: {}
 
-# Pod-level security context (matches Dockerfile non-root user 1001)
+# Pod-level security context (matches Dockerfile distroless nonroot user 65532)
 podSecurityContext:
   runAsNonRoot: true
-  runAsUser: 1001
-  runAsGroup: 1001
-  fsGroup: 1001
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
   seccompProfile:
     type: RuntimeDefault
 
@@ -56,8 +56,8 @@ securityContext:
     drop:
       - ALL
   runAsNonRoot: true
-  runAsUser: 1001
-  runAsGroup: 1001
+  runAsUser: 65532
+  runAsGroup: 65532
 
 # Service configuration
 service:
@@ -182,18 +182,27 @@ redis:
   # -- Override the full REDIS_URL (takes precedence over host/port)
   url: ""
 
+# -- Name of an existing Secret containing sensitive env vars (skips creating inline Secret when set)
+existingSecret: ""
+
 # Sensitive configuration (loaded via Secret).
 # Provide real values via --set or a separate values file.
 # For production, prefer Sealed Secrets, External Secrets, or a vault.
 secrets:
   TESTNET_RPC_URL: "https://soroban-testnet.stellar.org"
-  MAINNET_RPC_URL: "https://mainnet.stellar.validationcloud.io/v1/placeholder"
+  MAINNET_RPC_URL: "https://soroban-mainnet.stellar.org"
   FUTURENET_RPC_URL: "https://rpc-futurenet.stellar.org:443"
   TESTNET_SECRET_KEY: ""
   MAINNET_SECRET_KEY: ""
   FUTURENET_SECRET_KEY: ""
   # -- Comma-separated API keys; enables API key auth when set
   API_KEYS: ""
+  # -- JSON map of API keys to scope arrays (takes precedence over API_KEYS)
+  API_KEYS_CONFIG: ""
+  # -- HMAC-SHA256 secret for signing outbound webhooks
+  WEBHOOK_SECRET: ""
+  # -- HMAC-SHA256 secret for verifying inbound webhook signatures
+  WEBHOOK_VERIFY_SECRET: ""
 
 # -- Additional environment variables (applied as individual env entries)
 extraEnv: []
