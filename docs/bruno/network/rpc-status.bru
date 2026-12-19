@@ -1,0 +1,17 @@
+meta {
+  name: RPC Status
+  type: http
+  seq: 23
+}
+
+get {
+  url: {{baseUrl}}/rpc/status
+  body: none
+  auth: none
+}
+
+tests {
+  test("should return 200 or 401 when ADMIN_API_KEY is set", function () {
+    expect([200, 401]).to.include(res.getStatus());
+  });
+}

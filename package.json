@@ -20,6 +20,7 @@
   "scripts": {
     "build": "tsc && tsc-alias",
     "typecheck": "tsc --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
     "clean": "rm -rf dist coverage",
     "build:clean": "npm run clean && npm run build",
     "env:check": "node scripts/check-env.js",
@@ -39,7 +40,7 @@
     "test": "jest",
     "test:coverage": "jest --coverage",
     "test:mutation": "stryker run",
-    "test:integration": "docker compose -f docker-compose.test.yml up -d && jest --testPathPattern='integration|simulate' && docker compose -f docker-compose.test.yml down",
+    "test:integration": "sh -c 'trap \"docker compose -f docker-compose.test.yml down\" EXIT; docker compose -f docker-compose.test.yml up -d --wait && ./scripts/wait-for-soroban.sh && jest --testPathPatterns=\"integration|simulate\"'",
     "prepare": "husky",
     "load-test": "node scripts/load-test.js",
     "benchmark": "ts-node -r tsconfig-paths/register scripts/benchmarks/parser.bench.ts",

@@ -30,9 +30,10 @@ done
 
 echo "🔍 Running TypeScript typecheck..."
 pnpm run typecheck
+pnpm run typecheck:test
 
 echo "🧪 Running fast unit tests..."
-pnpm test --testPathPatterns='unit' --bail --passWithNoTests
+pnpm test --testPathIgnorePatterns='integration|e2e|fuzz' --coverage=false --bail
 
 echo "✅ Pre-push checks passed. (Use 'git push --no-verify' only for urgent bypasses.)"
 

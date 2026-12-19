@@ -1,0 +1,17 @@
+meta {
+  name: Invalidate Contract Cache
+  type: http
+  seq: 24
+}
+
+delete {
+  url: {{baseUrl}}/cache/contract/{{sampleContractId}}
+  body: none
+  auth: none
+}
+
+tests {
+  test("should invalidate contract cache or require admin key", function () {
+    expect([200, 400, 401, 403]).to.include(res.getStatus());
+  });
+}
