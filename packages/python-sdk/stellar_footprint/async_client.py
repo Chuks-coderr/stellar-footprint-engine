@@ -341,6 +341,44 @@ class AsyncStellarFootprintClient:
         resp.raise_for_status()
         return cast(Dict[str, Any], resp.json())
 
+    async def health_live(self) -> HealthStatus:
+        """Kubernetes liveness probe."""
+        data = await self._get("/api/v1/health/live", {})
+        return HealthStatus.model_validate(data)
+
+    async def health_ready(self) -> ReadinessStatus:
+        """Kubernetes readiness probe."""
+        data = await self._get("/api/v1/health/ready", {})
+        return ReadinessStatus.model_validate(data)
+
+    async def rpc_status(self) -> Dict[str, Any]:
+        """Get live RPC pool stats and circuit breaker state."""
+        return await self._get("/api/v1/rpc/status", {})
+
+    async def get_simulation_job(self, job_id: str) -> Dict[str, Any]:
+        """Inspect an async webhook simulation job by ID."""
+        return await self._get(f"/api/v1/simulate/jobs/{job_id}", {})
+
+    async def retry_simulation_job(self, job_id: str) -> Dict[str, Any]:
+        """Manually redeliver a dead-lettered webhook simulation job."""
+        return await self._post(f"/api/v1/simulate/jobs/{job_id}/retry", {})
+
+    async def invalidate_cache(self) -> Dict[str, Any]:
+        """Flush all cache entries."""
+        return await self._delete("/api/v1/cache")
+
+    async def invalidate_contract_cache(self, contract_id: str) -> Dict[str, Any]:
+        """Invalidate cache entries for a specific contract ID."""
+        return await self._delete(f"/api/v1/cache/contract/{contract_id}")
+
+    async def rpc_gateway(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Send a JSON-RPC 2.0 request to the RPC gateway."""
+        return await self._post("/api/v1/rpc", payload)
+
+    async def openapi_spec(self) -> Dict[str, Any]:
+        """Fetch the raw OpenAPI specification as JSON."""
+        return await self._get("/api/v1/openapi.json", {})
+
     # ──────────────────────────────────────────────────────────────────────────
     # Internal helpers
     # ──────────────────────────────────────────────────────────────────────────
@@ -444,6 +482,30 @@ class AsyncStellarFootprintClient:
             if etag:
                 self._etag_cache[cache_key] = {"etag": etag, "data": result}
 
+    async def _resolve_footprint_input(
+        self,
+        value: Union[FootprintInput, Dict[str, List[str]], str],
+        network: Optional[Network],
+    ) -> Dict[str, List[str]]:
+        if isinstance(value, FootprintInput):
+            return value.model_dump(by_alias=True)
+        if isinstance(value, dict):
+            return value
+        sim = await self.simulate(value, network=network)
+        if sim.footprint is None:
+            raise StellarFootprintError("Unable to extract footprint from transaction XDR")
+        return {
+            "readOnly": [e.xdr for e in sim.footprint.read_only],
+            "readWrite": [e.xdr for e in sim.footprint.read_write],
+        }
+
+    async def _delete(self, path: str) -> Any:
+        try:
+            resp = await self._client.delete(path)
+        except httpx.RequestError as exc:
+            raise StellarFootprintError(f"HTTP request failed: {exc}") from exc
+        return self._unwrap(resp)
+
     @staticmethod
     def _unwrap(
         resp: httpx.Response,
@@ -477,7 +539,7 @@ class AsyncStellarFootprintClient:
             )
             raise ServiceError(error_msg, status_code=resp.status_code, body=body)
 
-        if isinstance(body, dict) and "data" in body:
+        if isinstance(body, dict) and "success" in body and "data" in body:
             if not body.get("success", True):
                 raise ServiceError(
                     body.get("error") or "Service returned success=false",

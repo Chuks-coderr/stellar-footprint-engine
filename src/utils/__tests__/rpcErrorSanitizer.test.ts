@@ -218,4 +218,51 @@ describe("sanitizeRpcError", () => {
       });
     });
   });
+
+  // Security & cycle guard (#334)
+  describe("URL credential/port/query, IP scrubbing, and cycle guard (#334)", () => {
+    it("strips full URL including credentials, host, IP, port, path, and query string", () => {
+      const raw = "https://user:pass@10.0.0.5:8000/v1/abc?key=secret";
+      const result = sanitizeRpcError(raw);
+      expect(result.message).not.toContain("user");
+      expect(result.message).not.toContain("pass");
+      expect(result.message).not.toContain("10.0.0.5");
+      expect(result.message).not.toContain("8000");
+      expect(result.message).not.toContain("abc");
+      expect(result.message).not.toContain("key=secret");
+      expect(result.message).toBe("An unexpected RPC error occurred.");
+    });
+
+    it("scrubs standalone IPv4 and IPv6 addresses", () => {
+      const v4 = sanitizeRpcError("Failed connecting to 192.168.1.42:8080");
+      expect(v4.message).not.toContain("192.168.1.42");
+      expect(v4.message).not.toContain("8080");
+
+      const v6 = sanitizeRpcError("Failed connecting to [fe80::1]:9000");
+      expect(v6.message).not.toContain("fe80::1");
+      expect(v6.message).not.toContain("9000");
+    });
+
+    it("caps unrecognized fallback messages", () => {
+      const longMsg = "x".repeat(500);
+      const result = sanitizeRpcError(longMsg);
+      expect(result.message.length).toBeLessThanOrEqual(203);
+    });
+
+    it("handles circular error objects without throwing RangeError", () => {
+      const circular: Record<string, unknown> = {};
+      circular.error = circular;
+      expect(() => sanitizeRpcError(circular)).not.toThrow();
+      expect(sanitizeRpcError(circular)).toEqual({
+        message: "An unexpected RPC error occurred.",
+      });
+
+      const axiosCircular: Record<string, unknown> = { response: {} };
+      (axiosCircular.response as Record<string, unknown>).data = axiosCircular;
+      expect(() => sanitizeRpcError(axiosCircular)).not.toThrow();
+      expect(sanitizeRpcError(axiosCircular)).toEqual({
+        message: "An unexpected RPC error occurred.",
+      });
+    });
+  });
 });

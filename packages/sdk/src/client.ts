@@ -1,5 +1,6 @@
 import { StellarFootprintError } from "./errors";
 import type {
+  AllNetworkStatusResult,
   BatchSimulateOptions,
   BatchSimulateResult,
   BatchStreamEvent,
@@ -8,7 +9,10 @@ import type {
   CacheInvalidationResult,
   ContractCacheInvalidationResult,
   DecodeResult,
+  DependentBatchResult,
+  DependentTx,
   DiffFootprintsOptions,
+  DryRunResult,
   EstimateFeeOptions,
   EstimateFeeRequest,
   FeeEstimate,
@@ -23,6 +27,8 @@ import type {
   SimulateResult,
   SimulationJob,
   StellarFootprintClientConfig,
+  SupportedNetworksResult,
+  ValidateResult,
   XdrType,
 } from "./types";
 
@@ -565,6 +571,307 @@ export class StellarFootprintClient {
     });
 
     return unwrapEnvelope(response);
+  }
+
+  /**
+   * Validate transaction XDR without simulating via RPC.
+   */
+  public async validate(
+    xdr: string,
+    options: NetworkOption = {},
+  ): Promise<ValidateResult> {
+    if (!xdr || typeof xdr !== "string") {
+      throw new StellarFootprintError(
+        "Transaction XDR must be a non-empty string",
+      );
+    }
+
+    const response = await this.request<
+      ResponseEnvelope<ValidateResult> | ValidateResult
+    >("/validate", {
+      method: "POST",
+      body: {
+        xdr,
+        ...(options.network !== undefined ? { network: options.network } : {}),
+      },
+    });
+    return this.unwrapEnvelope(response);
+  }
+
+  /**
+   * Build a restoration transaction if the transaction requires archived state restoration.
+   */
+  public async restore(
+    xdr: string,
+    options: NetworkOption = {},
+  ): Promise<RestoreResult> {
+    if (!xdr || typeof xdr !== "string") {
+      throw new StellarFootprintError(
+        "Transaction XDR must be a non-empty string",
+      );
+    }
+
+    const response = await this.request<
+      ResponseEnvelope<RestoreResult> | RestoreResult
+    >("/restore", {
+      method: "POST",
+      body: {
+        xdr,
+        ...(options.network !== undefined ? { network: options.network } : {}),
+      },
+    });
+    return this.unwrapEnvelope(response);
+  }
+
+  /**
+   * Parse transaction XDR locally and return metadata without calling RPC.
+   */
+  public async simulateDryRun(
+    xdr: string,
+    options: NetworkOption = {},
+  ): Promise<DryRunResult> {
+    if (!xdr || typeof xdr !== "string") {
+      throw new StellarFootprintError(
+        "Transaction XDR must be a non-empty string",
+      );
+    }
+
+    return this.request<DryRunResult>("/simulate/dry-run", {
+      method: "POST",
+      body: {
+        xdr,
+        ...(options.network !== undefined ? { network: options.network } : {}),
+      },
+    });
+  }
+
+  /**
+   * Fetch TTL information for a Soroban contract instance.
+   */
+  public async getContractTtl(
+    contractId: string,
+    options: NetworkOption = {},
+  ): Promise<ContractTtlResult> {
+    if (!contractId || typeof contractId !== "string") {
+      throw new StellarFootprintError("contractId must be a non-empty string");
+    }
+
+    const params = new URLSearchParams();
+    if (options.network !== undefined) {
+      params.set("network", options.network);
+    }
+    const query = params.toString();
+    const path = `/contract/${encodeURIComponent(contractId)}/ttl${query ? `?${query}` : ""}`;
+    const response = await this.request<
+      ResponseEnvelope<ContractTtlResult> | ContractTtlResult
+    >(path, { method: "GET" });
+    return this.unwrapEnvelope(response);
+  }
+
+  /**
+   * Decode multiple XDR strings in a single batch request.
+   */
+  public async decodeBatch(
+    items: DecodeBatchItem[],
+  ): Promise<DecodeBatchResult> {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new StellarFootprintError("items must be a non-empty array");
+    }
+
+    return this.request<DecodeBatchResult>("/decode/batch", {
+      method: "POST",
+      body: { items },
+    });
+  }
+
+  /**
+   * Get current network status (or all configured networks when network === "all").
+   */
+  public async getNetworkStatus(
+    network?: Network | "all",
+  ): Promise<NetworkStatusResult | AllNetworkStatusResult> {
+    const params = new URLSearchParams();
+    if (network !== undefined) {
+      params.set("network", network);
+    }
+    const query = params.toString();
+    const response = await this.request<
+      | ResponseEnvelope<NetworkStatusResult | AllNetworkStatusResult>
+      | NetworkStatusResult
+      | AllNetworkStatusResult
+    >(`/network/status${query ? `?${query}` : ""}`, { method: "GET" });
+    return this.unwrapEnvelope(response);
+  }
+
+  /**
+   * List networks with configured RPC URLs.
+   */
+  public async getSupportedNetworks(): Promise<SupportedNetworksResult> {
+    return this.request<SupportedNetworksResult>(
+      "/simulate/supported-networks",
+      { method: "GET" },
+    );
+  }
+
+  /**
+   * Fetch recent simulation history for the caller's IP.
+   */
+  public async getSimulateHistory(
+    options: SimulateHistoryOptions = {},
+  ): Promise<SimulateHistoryResult> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.offset !== undefined)
+      params.set("offset", String(options.offset));
+    if (options.status !== undefined) params.set("status", options.status);
+    const query = params.toString();
+    return this.request<SimulateHistoryResult>(
+      `/simulate/history${query ? `?${query}` : ""}`,
+      { method: "GET" },
+    );
+  }
+
+  /**
+   * Fetch detailed fee/cost breakdown for given CPU instructions and memory bytes.
+   */
+  public async getCostBreakdown(
+    cpuInsns: string,
+    memBytes: string,
+    options: NetworkOption = {},
+  ): Promise<FeeEstimate> {
+    const params = new URLSearchParams({ cpuInsns, memBytes });
+    if (options.network !== undefined) {
+      params.set("network", options.network);
+    }
+    return this.request<FeeEstimate>(
+      `/simulate/cost-breakdown?${params.toString()}`,
+      { method: "GET" },
+    );
+  }
+
+  /**
+   * Check service health (deprecated, prefer healthLive).
+   */
+  public async health(): Promise<HealthStatus> {
+    return this.request<HealthStatus>("/health", { method: "GET" });
+  }
+
+  /**
+   * Kubernetes liveness probe.
+   */
+  public async healthLive(): Promise<HealthStatus> {
+    return this.request<HealthStatus>("/health/live", { method: "GET" });
+  }
+
+  /**
+   * Kubernetes readiness probe.
+   */
+  public async healthReady(): Promise<ReadinessStatus> {
+    return this.request<ReadinessStatus>("/health/ready", { method: "GET" });
+  }
+
+  /**
+   * Simulate a dependency graph (DAG) of transactions in topological tiers.
+   */
+  public async simulateBatchDag(
+    transactions: DependentTx[],
+    options: BatchSimulateOptions = {},
+  ): Promise<DependentBatchResult> {
+    if (!Array.isArray(transactions) || transactions.length === 0) {
+      throw new StellarFootprintError(
+        "transactions must be a non-empty array",
+      );
+    }
+
+    const response = await this.request<
+      ResponseEnvelope<DependentBatchResult> | DependentBatchResult
+    >("/simulate/batch/dag", {
+      method: "POST",
+      body: {
+        transactions,
+        ...(options.network !== undefined ? { network: options.network } : {}),
+      },
+    });
+    return this.unwrapEnvelope(response);
+  }
+
+  /**
+   * Get live RPC pool stats and circuit breaker state.
+   */
+  public async getRpcStatus(): Promise<RpcStatusResult> {
+    return this.request<RpcStatusResult>("/rpc/status", { method: "GET" });
+  }
+
+  /**
+   * Inspect an async webhook simulation job by ID.
+   */
+  public async getSimulationJob(jobId: string): Promise<SimulationJobResult> {
+    return this.request<SimulationJobResult>(
+      `/simulate/jobs/${encodeURIComponent(jobId)}`,
+      { method: "GET" },
+    );
+  }
+
+  /**
+   * Manually redeliver a dead-lettered webhook simulation job.
+   */
+  public async retrySimulationJob(jobId: string): Promise<SimulationJobResult> {
+    return this.request<SimulationJobResult>(
+      `/simulate/jobs/${encodeURIComponent(jobId)}/retry`,
+      { method: "POST" },
+    );
+  }
+
+  /**
+   * Flush all cache entries.
+   */
+  public async invalidateCache(): Promise<CacheInvalidationResult> {
+    return this.request<CacheInvalidationResult>("/cache", {
+      method: "DELETE",
+    });
+  }
+
+  /**
+   * Invalidate cache entries for a specific contract ID.
+   */
+  public async invalidateContractCache(
+    contractId: string,
+  ): Promise<CacheInvalidationResult> {
+    return this.request<CacheInvalidationResult>(
+      `/cache/contract/${encodeURIComponent(contractId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  /**
+   * Send a JSON-RPC 2.0 request to the RPC gateway.
+   */
+  public async rpcGateway(payload: JsonRpcRequest): Promise<JsonRpcResponse> {
+    return this.request<JsonRpcResponse>("/rpc", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  /**
+   * Fetch the raw OpenAPI specification as JSON.
+   */
+  public async getOpenApiSpec(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("/openapi.json", {
+      method: "GET",
+    });
+  }
+
+  private unwrapEnvelope<T>(response: ResponseEnvelope<T> | T): T {
+    if (
+      typeof response === "object" &&
+      response !== null &&
+      "data" in response &&
+      (response as ResponseEnvelope<T>).data !== undefined
+    ) {
+      return (response as ResponseEnvelope<T>).data as T;
+    }
+    return response as T;
   }
 
   private async resolveFootprintInput(

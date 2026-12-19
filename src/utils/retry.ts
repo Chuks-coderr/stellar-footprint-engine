@@ -65,14 +65,23 @@ export function isTransientError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
 
   const msg = err.message ?? "";
-  const code = (err as NodeJS.ErrnoException).code ?? "";
-  const status = (err as { status?: number }).status;
+  const e = err as {
+    code?: string;
+    status?: number;
+    statusCode?: number;
+    response?: { status?: number };
+    cause?: { code?: string };
+  };
+  const code = e.code ?? "";
+  const causeCode =
+    e.cause && typeof e.cause === "object" ? (e.cause.code ?? "") : "";
+  const status = e.status ?? e.statusCode ?? e.response?.status;
 
   // Never retry simulation/validation errors
   if (NON_RETRYABLE_MESSAGE_PATTERNS.some((p) => p.test(msg))) return false;
 
-  // Retry on known error codes
-  if (RETRYABLE_CODES.has(code)) return true;
+  // Retry on known error codes (direct or Node fetch err.cause.code)
+  if (RETRYABLE_CODES.has(code) || RETRYABLE_CODES.has(causeCode)) return true;
 
   // Retry on retryable HTTP status codes
   if (typeof status === "number" && RETRYABLE_HTTP_STATUSES.has(status))
@@ -101,6 +110,8 @@ export interface RetryOptions {
    * Defaults to `isTransientError`.
    */
   isRetryable?: (err: unknown) => boolean;
+  /** Optional AbortSignal to cancel pending retries and backoff sleeps. */
+  signal?: AbortSignal;
 }
 
 const DEFAULT_MAX_RETRIES = 3;
@@ -113,7 +124,7 @@ const parsedMaxRetries = parseInt(
   10,
 );
 export const RPC_MAX_RETRIES = Number.isFinite(parsedMaxRetries)
-  ? parsedMaxRetries
+  ? Math.max(0, parsedMaxRetries)
   : DEFAULT_MAX_RETRIES;
 
 /**
@@ -130,6 +141,54 @@ export function fullJitterDelay(
   return Math.random() * cap;
 }
 
+function extractRetryAfterHeader(err: unknown): string | number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const e = err as Record<string, unknown>;
+  const headers =
+    e.headers ??
+    (e.response && typeof e.response === "object"
+      ? (e.response as Record<string, unknown>).headers
+      : undefined);
+  if (headers && typeof headers === "object") {
+    const h = headers as Record<string, unknown> & {
+      get?: (name: string) => string | null;
+    };
+    if (typeof h.get === "function") {
+      const val = h.get("retry-after");
+      if (val !== null && val !== undefined) return val;
+    }
+    const raw = h["retry-after"] ?? h["Retry-After"];
+    if (typeof raw === "string" || typeof raw === "number") return raw;
+  }
+  if (typeof e.retryAfter === "string" || typeof e.retryAfter === "number") {
+    return e.retryAfter;
+  }
+  return undefined;
+}
+
+function getAbortError(signal: AbortSignal): unknown {
+  return signal.reason !== undefined
+    ? signal.reason
+    : Object.assign(new Error("Aborted"), { name: "AbortError" });
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(getAbortError(signal));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(getAbortError(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Executes `fn` with Full-Jitter exponential backoff for transient RPC errors.
  *
@@ -141,7 +200,7 @@ export function fullJitterDelay(
 export async function withRetry<T>(
   fn: () => Promise<T>,
   context = "rpc",
-  maxRetries = RPC_MAX_RETRIES,
+  maxRetries?: number,
   options: RetryOptions = {},
 ): Promise<T> {
   const {
@@ -149,30 +208,42 @@ export async function withRetry<T>(
     maxDelayMs = DEFAULT_MAX_DELAY_MS,
     factor = DEFAULT_FACTOR,
     isRetryable = isTransientError,
+    signal,
   } = options;
 
   // maxRetries can also come from options; the positional param takes precedence
   // to preserve backward-compatible call sites that pass it directly.
-  const resolvedMaxRetries = options.maxRetries ?? maxRetries;
+  const resolvedMaxRetries = Math.max(
+    0,
+    maxRetries ?? options.maxRetries ?? RPC_MAX_RETRIES,
+  );
 
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= resolvedMaxRetries; attempt++) {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
+
     try {
       return await fn();
     } catch (err) {
       lastError = err;
 
+      if (signal?.aborted) {
+        throw getAbortError(signal);
+      }
+
       if (attempt >= resolvedMaxRetries || !isRetryable(err)) {
         throw err;
       }
 
-      const delayMs = fullJitterDelay(
-        attempt,
-        initialDelayMs,
-        maxDelayMs,
-        factor,
-      );
+      const retryAfterMs = parseRetryAfterMs(extractRetryAfterHeader(err));
+      const delayMs =
+        retryAfterMs !== undefined
+          ? Math.min(maxDelayMs, retryAfterMs)
+          : fullJitterDelay(attempt, initialDelayMs, maxDelayMs, factor);
+
       logger.warn(
         {
           context,
@@ -184,7 +255,7 @@ export async function withRetry<T>(
         `Transient RPC error on attempt ${attempt + 1}/${resolvedMaxRetries}, retrying in ${Math.round(delayMs)}ms`,
       );
 
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await sleepWithSignal(delayMs, signal);
     }
   }
 
