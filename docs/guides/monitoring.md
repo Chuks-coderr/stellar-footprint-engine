@@ -58,6 +58,15 @@ histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m]))
 |---|---|---|---|
 | `cache_hits_total` | Counter | `cache_type` | Cache hits (label value: `simulation`) |
 | `cache_misses_total` | Counter | `cache_type` | Cache misses |
+| `cache_l1_hits_total` | Counter | `cache_type` | Total number of L1 (in-memory) cache hits |
+| `cache_l1_misses_total` | Counter | `cache_type` | Total number of L1 (in-memory) cache misses |
+| `cache_l2_hits_total` | Counter | `cache_type` | Total number of L2 (Redis) cache hits |
+| `cache_l2_misses_total` | Counter | `cache_type` | Total number of L2 (Redis) cache misses |
+| `cache_operations_total` | Counter | `tier`, `operation`, `status` | Total cache operations by tier, operation, and status |
+| `cache_memory_keys_count` | Gauge | — | Number of keys in the in-memory cache |
+| `cache_memory_bytes_estimate` | Gauge | — | Estimated memory usage of the in-memory cache in bytes |
+| `cache_evictions_total` | Counter | `tier` | Total number of cache evictions |
+| `cache_emergency_trims_total` | Counter | — | Total number of emergency heap-pressure trims |
 | `cache_operation_duration_seconds` | Histogram | `operation` (`get`/`set`), `backend` | Cache latency; buckets: 0.5ms–500ms |
 
 **Key derived query**
@@ -70,11 +79,14 @@ histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m]))
 ) * 100
 ```
 
-### RPC / Infrastructure Metrics
+### RPC / Infrastructure & Singleflight Metrics
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
 | `rpc_errors_total` | Counter | `network`, `error_type` | RPC errors by network and error category |
+| `rpc_hedged_requests_total` | Counter | `result` (`dispatched`/`won`) | Total hedged RPC requests dispatched and their win rate |
+| `singleflight_coalesced_total` | Counter | — | Total number of coalesced singleflight requests |
+| `singleflight_pending_total` | Gauge | — | Number of currently pending singleflight calls |
 
 ### Node.js Default Metrics (auto-collected)
 
@@ -192,7 +204,7 @@ promtool test rules monitoring/prometheus/alerts.test.yml
 ### Prometheus shows the target as `DOWN`
 
 1. Check the target list at http://localhost:9090/targets
-2. Confirm the service is running: `curl http://localhost:3000/health`
+2. Confirm the service is running: `curl http://localhost:3000/api/v1/health/live`
 3. Confirm metrics are exposed: `curl http://localhost:3000/metrics`
 4. Check network connectivity between the Prometheus and service containers
 

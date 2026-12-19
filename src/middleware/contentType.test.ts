@@ -81,4 +81,39 @@ describe("Content-Type middleware", () => {
     expect(next).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
   });
+
+  it("should allow case-insensitive Application/JSON with parameters", () => {
+    const req = createMockRequest("POST", "Application/JSON; charset=utf-8");
+    const res = createMockResponse();
+    const next = jest.fn();
+
+    contentTypeMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it("should reject text/plain with application/json parameter", () => {
+    const req = createMockRequest("POST", "text/plain; application/json");
+    const res = createMockResponse();
+    const next = jest.fn();
+
+    contentTypeMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(415);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("should reject PUT and PATCH requests with non-JSON Content-Type", () => {
+    for (const method of ["PUT", "PATCH"]) {
+      const req = createMockRequest(method, "text/plain");
+      const res = createMockResponse();
+      const next = jest.fn();
+
+      contentTypeMiddleware(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(415);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
 });

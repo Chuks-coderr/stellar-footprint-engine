@@ -132,6 +132,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SupportedNetworksResponse"
               example:
+                success: true
                 networks: [testnet, mainnet]
 
   /simulate:
@@ -150,6 +151,14 @@ paths:
         Results are cached by a hash of the request body. The `X-Cache` response header
         indicates whether the result was served from cache (`HIT`) or freshly simulated (`MISS`).
       operationId: simulate
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -239,6 +248,14 @@ paths:
         Decodes the transaction envelope locally and returns source account, sequence
         number, and operation metadata without making any Stellar RPC network request.
       operationId: simulateDryRun
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -284,7 +301,22 @@ paths:
             type: integer
             minimum: 1
             maximum: 100
-            default: 10
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          description: Number of history entries to skip
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: status
+          in: query
+          required: false
+          description: Filter history entries by simulation outcome
+          schema:
+            type: string
+            enum: [success, failed]
       responses:
         "200":
           description: Simulation history retrieved
@@ -300,8 +332,8 @@ paths:
       tags: [simulation]
       summary: Inspect async webhook simulation job status
       description: |
-        Returns delivery status (`pending`, `delivered`, or `failed`), attempt count,
-        and timestamps for an asynchronous webhook simulation job queued via `/simulate`.
+        Returns delivery status (`pending`, `delivered`, `failed`, or `dead_letter`),
+        attempt count, and timestamps for an asynchronous webhook simulation job queued via `/simulate`.
       operationId: getSimulationJob
       parameters:
         - name: jobId
@@ -327,6 +359,115 @@ paths:
                 success: false
                 error: "Webhook job not found"
                 code: "JOB_NOT_FOUND"
+
+  /simulate/jobs/{jobId}/retry:
+    post:
+      tags: [simulation]
+      summary: Retry a dead-lettered webhook simulation job
+      description: |
+        Manually schedules redelivery for a webhook simulation job that has
+        entered the `dead_letter` state after exhausting automatic retries.
+      operationId: retrySimulationJob
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: Job identifier returned in the `202 Accepted` `/simulate` response
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Webhook redelivery scheduled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [jobId, status, deliveryStatus, message]
+                    properties:
+                      jobId:
+                        type: string
+                      status:
+                        type: string
+                        enum: [pending]
+                      deliveryStatus:
+                        type: string
+                        enum: [pending]
+                      message:
+                        type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: Webhook job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /simulate/batch/dag:
+    post:
+      tags: [simulation]
+      summary: Simulate a dependency-graph (DAG) batch of transactions
+      description: |
+        Simulates a batch of transactions with explicit `dependsOn` edges in
+        topological order. Detects cycles and missing dependency IDs.
+      operationId: simulateBatchDag
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transactions]
+              properties:
+                transactions:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [id, xdr]
+                    properties:
+                      id:
+                        type: string
+                      xdr:
+                        type: string
+                      dependsOn:
+                        type: array
+                        items:
+                          type: string
+                network:
+                  $ref: "#/components/schemas/Network"
+      responses:
+        "200":
+          description: DAG batch simulation completed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [results]
+                    properties:
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /contract/{contractId}/ttl:
     get:
@@ -397,6 +538,14 @@ paths:
         The `X-Cache` header reflects aggregate cache status: `HIT` (all cached),
         `PARTIAL` (some cached), or `MISS` (none cached).
       operationId: simulateBatch
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -440,6 +589,36 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+
+  /simulate/batch/stream:
+    get:
+      tags: [simulation]
+      summary: Stream batch simulation progress over Server-Sent Events (SSE)
+      description: |
+        Simulates a list of XDRs and streams per-transaction progress events
+        (`progress`, `done`) over `text/event-stream`.
+      operationId: simulateBatchStream
+      parameters:
+        - name: xdrs
+          in: query
+          required: false
+          description: Comma-separated XDR strings or JSON array of XDR strings
+          schema:
+            type: string
+        - name: network
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/Network"
+      responses:
+        "200":
+          description: SSE stream of batch simulation events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
 
   /simulate/cost-breakdown:
     get:
@@ -498,10 +677,11 @@ paths:
         - name: network
           in: query
           required: false
-          description: Network to query (omit to query all configured networks)
+          description: Network to query (`all` queries every configured network)
           schema:
             type: string
-            enum: [testnet, mainnet, futurenet]
+            enum: [testnet, mainnet, futurenet, all]
+            default: testnet
       responses:
         "200":
           description: Network status retrieved
@@ -512,10 +692,46 @@ paths:
               example:
                 success: true
                 data:
-                  latestLedger: 12345678
-                  passphrase: "Test SDF Network ; September 2015"
+                  ledger: 12345678
+                  baseFee: "100"
+                  networkPassphrase: "Test SDF Network ; September 2015"
+                  rpcLatencyMs: 42
         "400":
           $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /rpc/status:
+    get:
+      tags: [network]
+      summary: Live RPC pool stats and circuit breaker state
+      description: |
+        Returns per-network RPC call statistics, latency metrics, and circuit
+        breaker state. Requires `ADMIN_API_KEY` when configured.
+      operationId: getRpcStatus
+      responses:
+        "200":
+          description: RPC pool stats retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        "401":
+          description: Unauthorized (missing or invalid admin credentials)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -536,6 +752,14 @@ paths:
             type: string
             enum: [json, markdown]
             default: json
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -570,6 +794,14 @@ paths:
         Detects malformed XDR, passphrase mismatches, zero/empty operation lists, and
         emits warnings for non-Soroban operations or `0` sequence numbers.
       operationId: validateXdr
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -653,6 +885,14 @@ paths:
         Accepts up to 25 items per batch. Each item is decoded independently,
         so invalid XDRs in one item do not affect other items in the batch.
       operationId: decodeBatch
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -675,6 +915,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/DecodeBatchResponse"
               example:
+                success: true
                 results:
                   - id: "tx-1"
                     success: true
@@ -700,6 +941,14 @@ paths:
         provided XDR. Submit this transaction to the network before retrying `/simulate`
         when you receive a `422` with `"restoration required"`.
       operationId: restore
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -742,6 +991,14 @@ paths:
         optional for restoration and extension; extensions built from a footprint
         also require `extendTo` (ledgers).
       operationId: estimateFee
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: If true, performs a dry-run simulation locally without calling RPC
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -760,10 +1017,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/EstimateFeeResponse"
               example:
-                inclusionFee: "100"
+                baseFee: "100"
                 resourceFee: "2450"
                 totalFee: "2550"
-                network: testnet
+                feeInXLM: "0.0002550"
         "400":
           $ref: "#/components/responses/BadRequest"
         "429":
@@ -791,6 +1048,119 @@ paths:
                 backend: memory
         "500":
           $ref: "#/components/responses/InternalServerError"
+
+  /cache/contract/{contractId}:
+    delete:
+      tags: [utilities]
+      summary: Invalidate cached simulations for a specific contract
+      description: |
+        Deletes all cached simulation entries associated with the given contract ID.
+        Requires `ADMIN_API_KEY` when configured.
+      operationId: invalidateContractCache
+      parameters:
+        - name: contractId
+          in: path
+          required: true
+          description: Stellar contract address (StrKey format starting with 'C')
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Contract cache invalidated
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Admin credentials required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Invalid admin credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /rpc:
+    post:
+      tags: [simulation]
+      summary: JSON-RPC 2.0 gateway
+      description: |
+        JSON-RPC 2.0 endpoint supporting `simulateTransaction`, `estimateFee`,
+        and `decodeXdr` methods.
+      operationId: rpcGateway
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, id, method]
+              properties:
+                jsonrpc:
+                  type: string
+                  enum: ["2.0"]
+                id:
+                  oneOf:
+                    - type: string
+                    - type: integer
+                method:
+                  type: string
+                  enum: [simulateTransaction, estimateFee, decodeXdr]
+                params:
+                  type: array
+                  items: {}
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jsonrpc, id, result]
+                properties:
+                  jsonrpc:
+                    type: string
+                    enum: ["2.0"]
+                  id:
+                    oneOf:
+                      - type: string
+                      - type: integer
+                  result:
+                    type: object
+                    additionalProperties: true
+        "400":
+          description: JSON-RPC 2.0 error response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jsonrpc, id, error]
+                properties:
+                  jsonrpc:
+                    type: string
+                    enum: ["2.0"]
+                  id:
+                    nullable: true
+                    oneOf:
+                      - type: string
+                      - type: integer
+                  error:
+                    type: object
+                    required: [code, message]
+                    properties:
+                      code:
+                        type: integer
+                      message:
+                        type: string
 
   /openapi.json:
     get:
@@ -972,7 +1342,7 @@ components:
               properties:
                 status:
                   type: string
-                  enum: [healthy, unhealthy]
+                  enum: [healthy, degraded, unhealthy]
                 details:
                   type: object
                   additionalProperties: true
@@ -998,8 +1368,11 @@ components:
 
     SupportedNetworksResponse:
       type: object
-      required: [networks]
+      required: [success, networks]
       properties:
+        success:
+          type: boolean
+          enum: [true]
         networks:
           type: array
           items:
@@ -1106,15 +1479,17 @@ components:
 
     SimulateHistoryResponse:
       type: object
-      required: [ip, total, limit, results]
+      required: [page, limit, total, hasMore, data]
       properties:
-        ip:
-          type: string
-        total:
+        page:
           type: integer
         limit:
           type: integer
-        results:
+        total:
+          type: integer
+        hasMore:
+          type: boolean
+        data:
           type: array
           items:
             type: object
@@ -1164,7 +1539,10 @@ components:
               format: uri
             status:
               type: string
-              enum: [pending, delivered, failed]
+              enum: [pending, delivered, failed, dead_letter]
+            deliveryStatus:
+              type: string
+              enum: [pending, delivered, failed, dead_letter]
             createdAt:
               type: string
               format: date-time
@@ -1173,6 +1551,13 @@ components:
               format: date-time
             attempts:
               type: integer
+            maxRetries:
+              type: integer
+            errorMessage:
+              type: string
+            nextRetryAt:
+              type: string
+              format: date-time
 
     SimulateBatchRequest:
       type: object
@@ -1524,6 +1909,30 @@ components:
     CostBreakdownResponse:
       type: object
       description: Detailed breakdown of Soroban resource fees
+      required: [baseFee, resourceFee, inclusionFee, totalStroops, totalXlm, breakdown]
+      properties:
+        baseFee:
+          type: string
+        resourceFee:
+          type: string
+        inclusionFee:
+          type: string
+        totalStroops:
+          type: string
+        totalXlm:
+          type: string
+        breakdown:
+          type: object
+          required: [cpuFee, memoryFee, readFee, overheadFee]
+          properties:
+            cpuFee:
+              type: string
+            memoryFee:
+              type: string
+            readFee:
+              type: string
+            overheadFee:
+              type: string
 
     # ── Network status ───────────────────────────────────────────────────────
     NetworkStatusResponse:
@@ -1535,13 +1944,21 @@ components:
           enum: [true]
         data:
           type: object
+          description: Network status object (or map of network name to status when network=all)
           properties:
-            latestLedger:
+            ledger:
               type: integer
               description: Latest closed ledger sequence
-            passphrase:
+            baseFee:
+              type: string
+              description: Base inclusion fee in stroops
+            networkPassphrase:
               type: string
               description: Network passphrase
+            rpcLatencyMs:
+              type: number
+              description: Measured RPC round-trip latency in milliseconds
+          additionalProperties: true
 
     # ── Footprint diff ───────────────────────────────────────────────────────
     FootprintDiffRequest:
@@ -1614,8 +2031,11 @@ components:
 
     DecodeBatchResponse:
       type: object
-      required: [results]
+      required: [success, results]
       properties:
+        success:
+          type: boolean
+          enum: [true]
         results:
           type: array
           items:

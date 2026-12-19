@@ -1,0 +1,31 @@
+meta {
+  name: RPC Gateway
+  type: http
+  seq: 22
+}
+
+post {
+  url: {{baseUrl}}/rpc
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "estimateFee",
+    "params": []
+  }
+}
+
+tests {
+  test("should return 200 JSON-RPC response", function () {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().jsonrpc).to.equal("2.0");
+  });
+}

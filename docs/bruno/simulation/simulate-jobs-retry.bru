@@ -1,0 +1,17 @@
+meta {
+  name: Retry Simulation Job
+  type: http
+  seq: 19
+}
+
+post {
+  url: {{baseUrl}}/simulate/jobs/00000000-0000-0000-0000-000000000000/retry
+  body: none
+  auth: none
+}
+
+tests {
+  test("should schedule retry or return 400/404", function () {
+    expect([200, 400, 404]).to.include(res.getStatus());
+  });
+}

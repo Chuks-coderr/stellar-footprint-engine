@@ -175,4 +175,40 @@ describe("Singleflight", () => {
 
     expect(flight.hasPending("key")).toBe(false);
   });
+
+  it("shallow-copies array results and returns primitive results as-is", async () => {
+    const flight = new Singleflight();
+    const arrGate = deferred<number[]>();
+    const p1 = flight.do("arr", () => arrGate.promise);
+    const p2 = flight.do("arr", () => arrGate.promise);
+    arrGate.resolve([1, 2]);
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    r1.push(3);
+    expect(r2).toEqual([1, 2]);
+
+    await expect(flight.do("prim", async () => 42)).resolves.toBe(42);
+  });
+
+  it("supports disabling safety timeout with 0 and falls back on invalid values", async () => {
+    const flight = new Singleflight();
+
+    process.env.SINGLEFLIGHT_TIMEOUT_MS = "0";
+    try {
+      await expect(flight.do("no-timeout", async () => "ok")).resolves.toBe(
+        "ok",
+      );
+    } finally {
+      delete process.env.SINGLEFLIGHT_TIMEOUT_MS;
+    }
+
+    process.env.SINGLEFLIGHT_TIMEOUT_MS = "not-a-number";
+    try {
+      await expect(flight.do("bad-timeout", async () => "ok")).resolves.toBe(
+        "ok",
+      );
+    } finally {
+      delete process.env.SINGLEFLIGHT_TIMEOUT_MS;
+    }
+  });
 });

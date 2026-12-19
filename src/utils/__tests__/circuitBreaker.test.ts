@@ -1,4 +1,5 @@
 import { CircuitBreaker } from "../circuitBreaker";
+import { metrics } from "../../middleware/metrics";
 
 jest.useFakeTimers();
 
@@ -202,5 +203,99 @@ describe("CircuitBreaker", () => {
       expect(cb.getState().failures).toBe(0);
       expect(cb.getState().state).toBe("closed");
     });
+  });
+
+  describe("Prometheus rpc_circuit_breaker_state gauge", () => {
+    const readGaugeValue = async (network: string): Promise<number | null> => {
+      const text = await metrics.getMetrics();
+      const match = text.match(
+        new RegExp(`^rpc_circuit_breaker_state\\{network="${network}"\\}\\s+(\\d+)$`, "m"),
+      );
+      return match ? Number(match[1]) : null;
+    };
+
+    it("transitions gauge 0 -> 2 -> 1 -> 0 across closed, open, half-open, closed", async () => {
+      const network = "testnet";
+      const cb = new CircuitBreaker({
+        failureThreshold: 1,
+        recoveryTimeMs: 1000,
+        network,
+      });
+
+      // Initial state: closed = 0
+      expect(await readGaugeValue(network)).toBe(0);
+
+      // Failure trips breaker to open = 2 (matches StellarRpcCircuitBreakerOpen alert expr == 2)
+      await expect(
+        cb.call(() => Promise.reject(new Error("rpc down")), network),
+      ).rejects.toThrow("rpc down");
+      expect(await readGaugeValue(network)).toBe(2);
+
+      // After recovery window, probe transitions to half-open = 1 before resolving to closed = 0
+      jest.advanceTimersByTime(1001);
+      let stateDuringProbe: number | null = null;
+      await cb.call(async () => {
+        stateDuringProbe = await readGaugeValue(network);
+        return "ok";
+      }, network);
+
+      expect(stateDuringProbe).toBe(1);
+      expect(await readGaugeValue(network)).toBe(0);
+    });
+  });
+});
+
+describe("RpcCircuitBreakerRegistry", () => {
+  const failing = () => Promise.reject(new Error("fail"));
+
+  it("returns one breaker per key", () => {
+    const registry = new RpcCircuitBreakerRegistry();
+
+    expect(registry.get("mainnet")).toBe(registry.get("mainnet"));
+    expect(registry.get("mainnet")).not.toBe(registry.get("testnet"));
+  });
+
+  it("does not let a tripped network open other networks", async () => {
+    const registry = new RpcCircuitBreakerRegistry();
+    const futurenet = registry.get("futurenet");
+
+    for (let i = 0; i < 5; i++) {
+      await expect(futurenet.call(failing)).rejects.toThrow("fail");
+    }
+
+    expect(futurenet.getState().state).toBe("open");
+    expect(registry.get("mainnet").getState().state).toBe("closed");
+    await expect(
+      registry.get("mainnet").call(() => Promise.resolve("ok")),
+    ).resolves.toBe("ok");
+  });
+
+  it("reports the most severe state across scoped breakers", async () => {
+    const registry = new RpcCircuitBreakerRegistry();
+
+    for (let i = 0; i < 5; i++) {
+      await expect(registry.get("futurenet").call(failing)).rejects.toThrow();
+    }
+    await expect(registry.get("mainnet").call(failing)).rejects.toThrow();
+
+    expect(registry.getState()).toMatchObject({ state: "open" });
+  });
+
+  it("reports a closed state when no breaker has failed", () => {
+    const registry = new RpcCircuitBreakerRegistry();
+
+    expect(registry.getState()).toEqual({ state: "closed", failures: 0 });
+  });
+
+  it("discards scoped breakers on reset", async () => {
+    const registry = new RpcCircuitBreakerRegistry();
+    for (let i = 0; i < 5; i++) {
+      await expect(registry.get("futurenet").call(failing)).rejects.toThrow();
+    }
+
+    registry.reset();
+
+    expect(registry.get("futurenet").getState().state).toBe("closed");
+    expect(registry.getState().state).toBe("closed");
   });
 });

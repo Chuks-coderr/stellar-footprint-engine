@@ -1,8 +1,10 @@
 import { ErrorCode } from "../../constants";
 import {
+  enforceXdrLimits,
   MAX_XDR_DEPTH,
   MAX_XDR_NODES,
   validateXdrInput,
+  validateXdrStructure,
 } from "../validateXdrInput";
 
 const VALID_XDR =
@@ -20,32 +22,60 @@ describe("validateXdrInput", () => {
   it("returns error when xdr is missing (undefined)", () => {
     const result = validateXdrInput(undefined);
     expect(result.valid).toBe(false);
+    expect(result.code).toBe(ErrorCode.MISSING_XDR);
     expect(result.error).toMatch(/Missing required field: xdr/);
   });
 
   it("returns error when xdr is an empty string", () => {
     const result = validateXdrInput("");
     expect(result.valid).toBe(false);
+    expect(result.code).toBe(ErrorCode.MISSING_XDR);
     expect(result.error).toMatch(/Missing required field: xdr/);
   });
 
   it("returns error when xdr is not a string", () => {
     const result = validateXdrInput(42);
     expect(result.valid).toBe(false);
+    expect(result.code).toBe(ErrorCode.MISSING_XDR);
     expect(result.error).toMatch(/Missing required field: xdr/);
   });
 
   it("returns error when xdr contains non-base64 characters", () => {
     const result = validateXdrInput("not-valid-base64!!!");
     expect(result.valid).toBe(false);
+    expect(result.code).toBe(ErrorCode.INVALID_XDR);
     expect(result.error).toMatch(/Invalid XDR: must be valid base64/);
   });
 
   it("returns error when xdr exceeds 100kb", () => {
-    const oversized = "A".repeat(100 * 1024 + 1);
+    // MAX_BASE64_LENGTH = ceil(100*1024 * 4/3) + 4 = 136537
+    // Use a string longer than that — all valid base64 chars — to trigger the
+    // encoded-length guard before any decoding happens.
+    const oversized = "A".repeat(136538);
     const result = validateXdrInput(oversized);
     expect(result.valid).toBe(false);
+    expect(result.code).toBe(ErrorCode.PAYLOAD_TOO_LARGE);
     expect(result.error).toMatch(/XDR too large/);
+  });
+
+  it("accepts a 90KB decoded XDR and rejects a 101KB decoded XDR without double-decoding", () => {
+    const buf90 = Buffer.alloc(90 * 1024);
+    buf90.writeInt32BE(2, 0);
+    const xdr90 = buf90.toString("base64");
+
+    const fromSpy = jest.spyOn(Buffer, "from");
+    const res90 = validateXdrInput(xdr90);
+    expect(res90).toEqual({ valid: true });
+    expect(fromSpy).toHaveBeenCalledTimes(1);
+    fromSpy.mockRestore();
+
+    const buf101 = Buffer.alloc(101 * 1024);
+    buf101.writeInt32BE(2, 0);
+    const xdr101 = buf101.toString("base64");
+
+    const res101 = validateXdrInput(xdr101);
+    expect(res101.valid).toBe(false);
+    expect(res101.code).toBe(ErrorCode.PAYLOAD_TOO_LARGE);
   });
 
   // --- Issue #23: v0 envelope handling ---
@@ -107,6 +137,23 @@ describe("validateXdrInput", () => {
 
   it("still accepts a valid payload within depth and node limits", () => {
     expect(validateXdrInput(VALID_XDR)).toEqual({ valid: true });
+  });
+
+  it("handles cyclic objects safely in enforceXdrLimits", () => {
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    expect(() => enforceXdrLimits(cyclic)).not.toThrow();
+    expect(validateXdrStructure(cyclic)).toEqual({ valid: true });
+  });
+
+  it("rejects deeply nested decoded structures in validateXdrStructure", () => {
+    let nested: Record<string, unknown> = { leaf: true };
+    for (let i = 0; i <= MAX_XDR_DEPTH; i++) {
+      nested = { child: nested };
+    }
+    const result = validateXdrStructure(nested);
+    expect(result.valid).toBe(false);
+    expect(result.code).toBe(ErrorCode.XDR_DEPTH_EXCEEDED);
   });
 });
 

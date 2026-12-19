@@ -1,0 +1,17 @@
+meta {
+  name: Contract TTL
+  type: http
+  seq: 25
+}
+
+get {
+  url: {{baseUrl}}/contract/{{sampleContractId}}/ttl?network={{network}}
+  body: none
+  auth: none
+}
+
+tests {
+  test("should return contract TTL or not-found/RPC error", function () {
+    expect([200, 400, 404, 500, 503]).to.include(res.getStatus());
+  });
+}

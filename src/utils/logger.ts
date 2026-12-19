@@ -1,6 +1,6 @@
 import pino from "pino";
 
-const STELLAR_SECRET_KEY_REGEX = /\bS[A-Z0-9]{55,}\b/g;
+const STELLAR_SECRET_KEY_REGEX = /\bS[A-Z2-7]{55}\b/g;
 
 /**
  * Recursively scrubs Stellar secret keys (StrKey S...) from strings, Errors,
@@ -14,6 +14,13 @@ export function scrubStellarSecretKeys<T>(
     return input.replace(STELLAR_SECRET_KEY_REGEX, "[REDACTED]") as T;
   }
   if (input === null || typeof input !== "object") {
+    return input;
+  }
+  if (
+    input instanceof Date ||
+    Buffer.isBuffer(input) ||
+    input instanceof RegExp
+  ) {
     return input;
   }
   if (seen.has(input)) {
@@ -32,7 +39,30 @@ export function scrubStellarSecretKeys<T>(
         "[REDACTED]",
       );
     }
+    const errRecord = input as unknown as Record<string, unknown>;
+    const outRecord = scrubbedErr as unknown as Record<string, unknown>;
+    if ("cause" in input && errRecord["cause"] !== undefined) {
+      outRecord["cause"] = scrubStellarSecretKeys(errRecord["cause"], seen);
+    }
+    for (const [k, v] of Object.entries(input)) {
+      outRecord[k] = scrubStellarSecretKeys(v, seen);
+    }
     return scrubbedErr as T;
+  }
+
+  if (input instanceof Map) {
+    return new Map(
+      Array.from(input.entries(), ([k, v]) => [
+        scrubStellarSecretKeys(k, seen),
+        scrubStellarSecretKeys(v, seen),
+      ]),
+    ) as T;
+  }
+
+  if (input instanceof Set) {
+    return new Set(
+      Array.from(input.values(), (v) => scrubStellarSecretKeys(v, seen)),
+    ) as T;
   }
 
   if (Array.isArray(input)) {
@@ -89,12 +119,20 @@ const productionOptions: pino.LoggerOptions = {
       "req.headers['authorization']",
       'req.headers["x-api-key"]',
       "req.headers['x-api-key']",
+      'req.headers["x-admin-key"]',
+      "req.headers['x-admin-key']",
+      'req.headers["x-webhook-signature"]',
+      "req.headers['x-webhook-signature']",
       "req.body.secretKey",
       "secretKey",
       "MAINNET_SECRET_KEY",
       "TESTNET_SECRET_KEY",
+      "WEBHOOK_VERIFY_SECRET",
+      "API_KEYS",
       "authorization",
       "x-api-key",
+      "x-admin-key",
+      "x-webhook-signature",
       "password",
     ],
     censor: "[REDACTED]",

@@ -3,6 +3,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { env } from "../../config/env";
 import { getRpcServer } from "../../config/stellar";
 import { TTL_WARNING_THRESHOLD_LEDGERS } from "../../constants";
+import metrics from "../../middleware/metrics";
 import { buildCacheKey, getCache } from "../../services/cache";
 import {
   buildMockTransaction,
@@ -14,6 +15,7 @@ import {
   FEE_BUMP_XDR,
   INVALID_BASE64_XDR,
 } from "../../tests/fixtures/xdr";
+import { rpcCircuitBreaker } from "../../utils/circuitBreaker";
 import * as footprintParser from "../footprintParser";
 import {
   simulateTransaction,
@@ -123,6 +125,7 @@ function ttlState(
 beforeEach(async () => {
   jest.restoreAllMocks();
   jest.clearAllMocks();
+  rpcCircuitBreaker.reset();
   await getCache().flush();
   jest.mocked(getRpcServer).mockReturnValue(server);
   jest
@@ -1458,5 +1461,48 @@ describe("dependent batch execution", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("aborted");
     expect(mockSimulate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("per-network circuit breaker (#246)", () => {
+  it("keeps mainnet simulations working when the futurenet breaker opens", async () => {
+    mockSimulate.mockRejectedValue(new Error("futurenet host error"));
+
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        simulateTransaction(SOROBAN_INVOKE_XDR, "futurenet"),
+      ).rejects.toThrow();
+    }
+
+    expect(rpcCircuitBreaker.get("futurenet").getState().state).toBe("open");
+    expect(rpcCircuitBreaker.get("mainnet").getState().state).toBe("closed");
+
+    mockSimulate.mockResolvedValue(success());
+    const result = await simulateTransaction(SOROBAN_INVOKE_XDR, "mainnet");
+
+    expect(result.success).toBe(true);
+    expect(mockSimulate).toHaveBeenCalledTimes(6);
+  });
+
+  it("labels TTL and account lookup failures with the actual network", async () => {
+    const recordRpcError = jest.spyOn(metrics, "recordRpcError");
+    mockSimulate.mockResolvedValue(success([dataKey, accountKey]));
+    mockEntries.mockRejectedValue(new Error("unavailable"));
+
+    const result = await simulateTransaction(SOROBAN_INVOKE_XDR, "futurenet");
+
+    expect(result.success).toBe(true);
+    expect(recordRpcError).toHaveBeenCalledWith(
+      "futurenet",
+      "fetch_ttl_failure",
+    );
+    expect(recordRpcError).toHaveBeenCalledWith(
+      "futurenet",
+      "fetch_signer_weights_failure",
+    );
+    expect(recordRpcError).not.toHaveBeenCalledWith(
+      "unknown",
+      expect.anything(),
+    );
   });
 });

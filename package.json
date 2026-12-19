@@ -20,6 +20,7 @@
   "scripts": {
     "build": "tsc && tsc-alias",
     "typecheck": "tsc --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
     "clean": "rm -rf dist coverage",
     "build:clean": "npm run clean && npm run build",
     "env:check": "node scripts/check-env.js",
@@ -35,12 +36,12 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "solhint": "solhint 'contracts/**/*.sol'",
     "test": "jest",
     "test:coverage": "jest --coverage",
     "test:mutation": "stryker run",
-    "test:integration": "docker compose -f docker-compose.test.yml up -d && jest --testPathPattern='integration|simulate' && docker compose -f docker-compose.test.yml down",
+    "test:integration": "sh -c 'trap \"docker compose -f docker-compose.test.yml down\" EXIT; docker compose -f docker-compose.test.yml up -d --wait && ./scripts/wait-for-soroban.sh && jest --testPathPatterns=\"integration|simulate\"'",
     "prepare": "husky",
+    "repl": "ts-node -r tsconfig-paths/register scripts/repl.ts",
     "load-test": "node scripts/load-test.js",
     "benchmark": "ts-node -r tsconfig-paths/register scripts/benchmarks/parser.bench.ts",
     "lint:openapi": "npx @redocly/cli lint openapi.yaml",
@@ -65,9 +66,9 @@
     "pino": "^10.3.1",
     "pino-http": "^11.0.0",
     "prom-client": "^15.1.0",
-    "swagger-ui-express": "^5.0.1",
     "tsconfig-paths": "^4.2.0",
     "uuid": "^9.0.1",
+    "ws": "^8.18.0",
     "yaml": "^2.8.3",
     "zod": "^4.6.6"
   },
@@ -82,8 +83,8 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^25.6.0",
     "@types/supertest": "^6.0.0",
-    "@types/swagger-ui-express": "^4.1.8",
     "@types/uuid": "^9.0.8",
+    "@types/ws": "^8.5.12",
     "@typescript-eslint/eslint-plugin": "^8.58.2",
     "@typescript-eslint/parser": "^8.59.0",
     "autocannon": "^8.0.0",
@@ -98,7 +99,6 @@
     "nodemon": "^3.0.2",
     "pino-pretty": "^13.0.0",
     "prettier": "^3.8.3",
-    "solhint": "^6.2.1",
     "supertest": "^7.0.0",
     "tinybench": "^4.0.0",
     "ts-jest": "^29.4.9",
@@ -120,8 +120,8 @@
     ]
   },
   "validate-branch-name": {
-    "pattern": "^(main|develop|live)$|^(feature|fix|refactor|hotfix|release|conflict|chore)/.+$",
-    "errorMsg": "Branch name must be: main | develop | live\nOr prefixed with: feature/ | fix/ | refactor/ | hotfix/ | release/ | conflict/ | chore/\nExample: feature/my-new-feature"
+    "pattern": "^(main|develop|live)$|^(feature|fix|refactor|hotfix|release|conflict|chore|docs)/.+$",
+    "errorMsg": "Branch name must be: main | develop | live\nOr prefixed with: feature/ | fix/ | refactor/ | hotfix/ | release/ | conflict/ | chore/ | docs/\nExample: feature/my-new-feature"
   },
   "pnpm": {
     "auditConfig": {

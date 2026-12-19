@@ -1,0 +1,17 @@
+meta {
+  name: Simulate Batch Stream
+  type: http
+  seq: 21
+}
+
+get {
+  url: {{baseUrl}}/simulate/batch/stream?xdrs={{sampleTxXdr}}&network={{network}}
+  body: none
+  auth: none
+}
+
+tests {
+  test("should stream SSE or require scope when API keys enabled", function () {
+    expect([200, 400, 401, 403]).to.include(res.getStatus());
+  });
+}

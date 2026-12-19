@@ -19,6 +19,10 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if not .Values.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -38,7 +42,7 @@ spec:
             - configMapRef:
                 name: {{ include "stellar-footprint-service.fullname" . }}-config
             - secretRef:
-                name: {{ include "stellar-footprint-service.fullname" . }}-secret
+                name: {{ .Values.existingSecret | default (printf "%s-secret" (include "stellar-footprint-service.fullname" .)) }}
           {{- with .Values.extraEnvFrom }}
             {{- toYaml . | nindent 12 }}
           {{- end }}

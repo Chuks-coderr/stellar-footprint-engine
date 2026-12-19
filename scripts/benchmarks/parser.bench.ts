@@ -3,12 +3,17 @@ import * as path from "node:path";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { Bench } from "tinybench";
 
+import { LruMemoryCache } from "../../src/services/cache";
+import { decodeXdr } from "../../src/services/decoder";
+import { estimateFee } from "../../src/services/feeEstimator";
+import { footprintDiff } from "../../src/services/footprintDiff";
 import { calculateFootprintStats } from "../../src/services/footprintExtractor";
 import {
   extractContracts,
   parseFootprint,
   parseFootprintEntries,
 } from "../../src/services/footprintParser";
+import { optimizeFootprint } from "../../src/services/optimizer";
 import { parseLedgerKey, parseXdr } from "../../src/services/xdrParser";
 import { sacFootprint } from "../../src/tests/fixtures/footprints";
 import {
@@ -65,7 +70,10 @@ async function runBenchmarks(): Promise<void> {
     minResourceFee: "15234",
   };
 
-  const bench = new Bench({ time: 500, warmupTime: 100 });
+  const lruCache = new LruMemoryCache<string>(500, 60_000);
+  lruCache.set("bench:warm", "cached-payload");
+
+  const bench = new Bench({ time: 2000, warmupTime: 500 });
 
   bench
     .add("parseXdr (Soroban Invoke)", () => {
@@ -76,6 +84,9 @@ async function runBenchmarks(): Promise<void> {
     })
     .add("parseXdr (Fee Bump)", () => {
       parseXdr(FEE_BUMP_XDR, networkPassphrase);
+    })
+    .add("decodeXdr (transaction)", () => {
+      decodeXdr(SOROBAN_INVOKE_XDR, "transaction");
     })
     .add("parseLedgerKey", () => {
       parseLedgerKey(sampleLedgerKey);
@@ -88,6 +99,19 @@ async function runBenchmarks(): Promise<void> {
     })
     .add("parseFootprint", () => {
       parseFootprint({ readOnly, readWrite }, networkPassphrase);
+    })
+    .add("optimizeFootprint", () => {
+      optimizeFootprint(parsedFootprint.readOnly, parsedFootprint.readWrite);
+    })
+    .add("diffFootprints", () => {
+      footprintDiff({ readOnly, readWrite }, { readOnly, readWrite: [] });
+    })
+    .add("estimateFee", async () => {
+      await estimateFee("1245678", "456789", "testnet");
+    })
+    .add("LruMemoryCache (set + get)", () => {
+      lruCache.set("bench:key", "cached-payload");
+      lruCache.get("bench:key");
     })
     .add("calculateFootprintStats", () => {
       calculateFootprintStats(readOnly, readWrite);

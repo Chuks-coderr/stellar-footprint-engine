@@ -80,8 +80,7 @@ Bumping the version automatically isolates the cache from incompatible legacy en
 
    The utility uses Redis `SCAN` (never `KEYS`) to iterate keys matching `sfe:v2:*` in batches and deletes them, so it is safe to run against a live production Redis.
 
-4. Confirm the active namespace in the startup log and via `GET /health/ready`.
-=======
+4. Confirm the active namespace in the startup log and via `GET /api/v1/health/ready`.
 
 ---
 
@@ -115,7 +114,7 @@ Entries expire automatically after `CACHE_TTL_SECONDS`. No manual action needed.
 To immediately clear all cached entries (both Redis and in-memory):
 
 ```bash
-curl -X DELETE http://localhost:3000/api/cache
+curl -X DELETE http://localhost:3000/api/v1/cache
 ```
 
 Response:

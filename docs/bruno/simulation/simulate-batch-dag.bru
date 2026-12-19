@@ -1,0 +1,33 @@
+meta {
+  name: Simulate Batch DAG
+  type: http
+  seq: 20
+}
+
+post {
+  url: {{baseUrl}}/simulate/batch/dag
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "transactions": [
+      {
+        "id": "tx-1",
+        "xdr": "{{sampleTxXdr}}"
+      }
+    ],
+    "network": "{{network}}"
+  }
+}
+
+tests {
+  test("should return 200 or RPC error when offline", function () {
+    expect([200, 400, 500, 503]).to.include(res.getStatus());
+  });
+}

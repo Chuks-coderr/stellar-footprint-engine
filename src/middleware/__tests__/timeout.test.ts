@@ -18,6 +18,7 @@ function makeReqRes() {
   const res = {
     locals: {} as Record<string, unknown>,
     headersSent: false,
+    writableEnded: false,
     on(event: string, cb: () => void) {
       resListeners[event] = resListeners[event] ?? [];
       resListeners[event].push(cb);
@@ -52,16 +53,57 @@ describe("timeoutMiddleware", () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it("aborts signal when client disconnects (req close)", () => {
+  it("does not abort on request close after the body is read", () => {
     const { req, res, reqEmit } = makeReqRes();
     const next: NextFunction = jest.fn();
     timeoutMiddleware(req, res, next);
 
     const signal = res.locals.abortSignal as AbortSignal;
-    expect(signal.aborted).toBe(false);
-
     reqEmit("close");
+
+    expect(signal.aborted).toBe(false);
+  });
+
+  it("aborts and clears the timer when a client disconnects", () => {
+    const { req, res, resEmit } = makeReqRes();
+    const next: NextFunction = jest.fn();
+    timeoutMiddleware(req, res, next);
+
+    const signal = res.locals.abortSignal as AbortSignal;
+    resEmit("close");
+
     expect(signal.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("does not abort or retain the timer after normal response finish", () => {
+    const { req, res, resEmit } = makeReqRes();
+    const next: NextFunction = jest.fn();
+    timeoutMiddleware(req, res, next);
+
+    const signal = res.locals.abortSignal as AbortSignal;
+    res.writableEnded = true;
+    resEmit("finish");
+    resEmit("close");
+
+    expect(signal.aborted).toBe(false);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("defaults invalid timeout configuration to 30000ms", () => {
+    const previous = process.env.SIMULATE_TIMEOUT_MS;
+    process.env.SIMULATE_TIMEOUT_MS = "invalid";
+    jest.resetModules();
+
+    const timeoutModule =
+      jest.requireActual<typeof import("../timeout")>("../timeout");
+    expect(timeoutModule.TIMEOUT_MS).toBe(30000);
+
+    if (previous === undefined) {
+      delete process.env.SIMULATE_TIMEOUT_MS;
+    } else {
+      process.env.SIMULATE_TIMEOUT_MS = previous;
+    }
   });
 
   it("aborts signal on server-side timeout", () => {

@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-Simulating complex Soroban transactions against Stellar RPC can occasionally take longer than a client's synchronous HTTP timeout or block frontend UX when processing transactions asynchronously. To support non-blocking simulation workflows, clients need the ability to submit a simulation request with a callback URL (`webhookUrl`), receive an immediate `202 Accepted` response with a `jobId`, and be notified via HTTP `POST` once simulation completes—while also being able to poll job status (`GET /api/v1/jobs/:jobId`) if needed.
+Simulating complex Soroban transactions against Stellar RPC can occasionally take longer than a client's synchronous HTTP timeout or block frontend UX when processing transactions asynchronously. To support non-blocking simulation workflows, clients need the ability to submit a simulation request with a callback URL (`webhookUrl`), receive an immediate `202 Accepted` response with a `jobId`, and be notified via HTTP `POST` once simulation completes—while also being able to poll job status (`GET /api/v1/simulate/jobs/:jobId`) if needed.
 
 We needed a lightweight, secure, and reliable asynchronous webhook delivery mechanism (`src/services/webhook.ts`) that fits the service's zero-external-dependency baseline without requiring a separate message broker.
 
@@ -57,7 +57,7 @@ We will implement an in-process asynchronous job tracker and webhook delivery se
 
 ### Negative
 
-- **No Cross-Instance Persistence**: Job state lives in process memory; a server restart loses in-flight jobs, and polling `GET /api/v1/jobs/:jobId` behind a multi-instance load balancer requires sticky sessions or a shared store.
+- **No Cross-Instance Persistence**: Job state lives in process memory; a server restart loses in-flight jobs, and polling `GET /api/v1/simulate/jobs/:jobId` behind a multi-instance load balancer requires sticky sessions or a shared store.
 - **Immediate Retries Without Backoff**: Retries currently execute sequentially in a loop without exponential backoff, which may not recover from multi-minute downstream outages.
 - **No Dead-Letter Queue (DLQ)**: Permanently failed deliveries are marked `status: "failed"` in memory and are not replayed automatically.
 

@@ -30,6 +30,6 @@ console.log(sim.footprintStats, sim.cost);
 
 - `simulate(xdr, options?)` — Simulate a Soroban transaction XDR.
 - `simulateBatch(xdrs, options?)` — Simulate multiple transactions in one call.
-- `estimateFee(xdr, options?)` — Estimate Soroban resource and inclusion fees.
-- `diffFootprints(xdrA, xdrB, options?)` — Compare two footprints or transaction XDRs.
+- `estimateFee(xdr, options?)` / `estimateFee(request)` — Estimate Soroban resource and inclusion fees (automatically simulates `xdr` for `"invoke"` when `cpuInsns`/`memBytes` are omitted, or accepts `"restore"`/`"extend"` with `xdr` or `footprint`).
+- `diffFootprints(xdrA, xdrB, options?)` — Compare two footprints or transaction XDRs (returns `FootprintDiffResult` by default, or `string` when `format: "markdown"`).
 - `decode(xdr, type?)` — Decode a base64 XDR (`transaction`, `operation`, `ledger_key`, `auth_entry`).

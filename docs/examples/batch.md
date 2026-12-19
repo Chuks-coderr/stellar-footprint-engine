@@ -1,6 +1,6 @@
 # Batch Simulation Examples
 
-The `POST /api/simulate/batch` endpoint simulates multiple transactions in a single request. Results are returned in the same order as the input, with each entry indicating success or failure independently.
+The `POST /api/v1/simulate/batch` endpoint simulates multiple transactions in a single request. Results are returned in the same order as the input, with each entry indicating success or failure independently.
 
 ## Request Format
 
@@ -46,7 +46,7 @@ The response header `X-Cache` reflects cache status: `HIT`, `MISS`, or `PARTIAL`
 ## curl
 
 ```bash
-curl -X POST http://localhost:3000/api/simulate/batch \
+curl -X POST http://localhost:3000/api/v1/simulate/batch \
   -H "Content-Type: application/json" \
   -d '{
     "transactions": [
@@ -61,7 +61,7 @@ curl -X POST http://localhost:3000/api/simulate/batch \
 Handling mixed results with `jq`:
 
 ```bash
-curl -s -X POST http://localhost:3000/api/simulate/batch \
+curl -s -X POST http://localhost:3000/api/v1/simulate/batch \
   -H "Content-Type: application/json" \
   -d '{"transactions":[{"xdr":"AAAAAgAAAAC..."},{"xdr":"AAAAAgAAAAD..."}],"network":"testnet"}' \
 | jq '.results[] | if .success then "[\(.index)] OK: \(.cost.cpuInsns) cpu" else "[\(.index)] FAIL: \(.error)" end'
@@ -75,7 +75,7 @@ curl -s -X POST http://localhost:3000/api/simulate/batch \
 const SERVICE_URL = "http://localhost:3000";
 
 async function simulateBatch(xdrList, network = "testnet") {
-  const response = await fetch(`${SERVICE_URL}/api/simulate/batch`, {
+  const response = await fetch(`${SERVICE_URL}/api/v1/simulate/batch`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -145,7 +145,7 @@ async function simulateBatch(
   xdrList: string[],
   network: "testnet" | "mainnet" = "testnet",
 ): Promise<BatchResult[]> {
-  const response = await fetch(`${SERVICE_URL}/api/simulate/batch`, {
+  const response = await fetch(`${SERVICE_URL}/api/v1/simulate/batch`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -187,7 +187,7 @@ SERVICE_URL = "http://localhost:3000"
 
 def simulate_batch(xdr_list: list[str], network: str = "testnet") -> list[dict]:
     response = requests.post(
-        f"{SERVICE_URL}/api/simulate/batch",
+        f"{SERVICE_URL}/api/v1/simulate/batch",
         json={
             "transactions": [{"xdr": xdr} for xdr in xdr_list],
             "network": network,

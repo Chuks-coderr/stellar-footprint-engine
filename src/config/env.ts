@@ -79,6 +79,8 @@ export const EnvSchema = z.object({
     .transform((value) => value === "true"),
   API_KEYS_CONFIG: z.string().default(""),
   API_KEYS: z.string().default(""),
+  METRICS_AUTH_TOKEN: z.string().default(""),
+  ADMIN_API_KEY: z.string().default(""),
 });
 
 export type EnvConfig = z.infer<typeof EnvSchema>;

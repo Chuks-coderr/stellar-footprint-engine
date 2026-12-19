@@ -211,7 +211,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "(\n  rate(http_requests_total{job=\"stellar-footprint-service\", status_code=~\"4..|5..\"}[5m]) /\n  rate(http_requests_total{job=\"stellar-footprint-service\"}[5m])\n) * 100",
+          "expr": "(\n  sum(rate(http_requests_total{job=\"stellar-footprint-service\", status_code=~\"4..|5..\"}[5m])) /\n  sum(rate(http_requests_total{job=\"stellar-footprint-service\"}[5m]))\n) * 100",
           "instant": false,
           "legendFormat": "Error Rate",
           "range": true,
@@ -353,7 +353,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, rate(http_request_duration_seconds_bucket{job=\"stellar-footprint-service\"}[5m])) * 1000",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"stellar-footprint-service\"}[5m]))) * 1000",
           "instant": false,
           "legendFormat": "P50",
           "range": true,
@@ -365,7 +365,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{job=\"stellar-footprint-service\"}[5m])) * 1000",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"stellar-footprint-service\"}[5m]))) * 1000",
           "instant": false,
           "legendFormat": "P95",
           "range": true,
@@ -377,7 +377,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, rate(http_request_duration_seconds_bucket{job=\"stellar-footprint-service\"}[5m])) * 1000",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"stellar-footprint-service\"}[5m]))) * 1000",
           "instant": false,
           "legendFormat": "P99",
           "range": true,
@@ -709,7 +709,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (network) (rate(stellar_simulations_total{job=\"stellar-footprint-service\"}[5m]))",
+          "expr": "sum by (network) (rate(simulate_requests_total{job=\"stellar-footprint-service\"}[5m]))",
           "instant": false,
           "legendFormat": "{{network}}",
           "range": true,
@@ -800,7 +800,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "(\n  rate(cache_hits_total{job=\"stellar-footprint-service\", cache_type=~\"l1|memory\"}[5m]) /\n  (rate(cache_hits_total{job=\"stellar-footprint-service\", cache_type=~\"l1|memory\"}[5m]) + rate(cache_misses_total{job=\"stellar-footprint-service\", cache_type=~\"l1|memory\"}[5m]))\n) * 100",
+          "expr": "(\n  sum(rate(cache_l1_hits_total{job=\"stellar-footprint-service\"}[5m])) /\n  (sum(rate(cache_l1_hits_total{job=\"stellar-footprint-service\"}[5m])) + sum(rate(cache_l1_misses_total{job=\"stellar-footprint-service\"}[5m])))\n) * 100",
           "instant": false,
           "legendFormat": "L1 In-Memory Hit Rate (%)",
           "range": true,
@@ -812,7 +812,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "(\n  rate(cache_hits_total{job=\"stellar-footprint-service\", cache_type=~\"l2|redis\"}[5m]) /\n  (rate(cache_hits_total{job=\"stellar-footprint-service\", cache_type=~\"l2|redis\"}[5m]) + rate(cache_misses_total{job=\"stellar-footprint-service\", cache_type=~\"l2|redis\"}[5m]))\n) * 100",
+          "expr": "(\n  sum(rate(cache_l2_hits_total{job=\"stellar-footprint-service\"}[5m])) /\n  (sum(rate(cache_l2_hits_total{job=\"stellar-footprint-service\"}[5m])) + sum(rate(cache_l2_misses_total{job=\"stellar-footprint-service\"}[5m])))\n) * 100",
           "instant": false,
           "legendFormat": "L2 Redis Hit Rate (%)",
           "range": true,
@@ -1028,14 +1028,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rpc_circuit_breaker_state{job=\"stellar-footprint-service\"}",
+          "expr": "cache_memory_keys_count{job=\"stellar-footprint-service\"}",
           "instant": true,
-          "legendFormat": "{{network}}",
+          "legendFormat": "Memory Keys",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Circuit Breaker State per Network",
+      "title": "In-Memory Cache Keys",
       "type": "gauge"
     },
     {
@@ -1043,7 +1043,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Top 10 most simulated Soroban contract IDs over the last 24 hours",
+      "description": "RPC errors grouped by network and error type over the last 24 hours",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1071,12 +1071,24 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "contract_id"
+              "options": "network"
             },
             "properties": [
               {
                 "id": "displayName",
-                "value": "Contract ID"
+                "value": "Network"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "error_type"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Error Type"
               }
             ]
           },
@@ -1088,7 +1100,7 @@
             "properties": [
               {
                 "id": "displayName",
-                "value": "Simulations (24h)"
+                "value": "Errors (24h)"
               }
             ]
           }
@@ -1115,7 +1127,7 @@
         "sortBy": [
           {
             "desc": true,
-            "displayName": "Simulations (24h)"
+            "displayName": "Errors (24h)"
           }
         ]
       },
@@ -1126,15 +1138,15 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "topk(10, sum by (contract_id) (increase(simulate_requests_total{job=\"stellar-footprint-service\", contract_id!=\"\"}[24h])))",
+          "expr": "topk(10, sum by (network, error_type) (increase(rpc_errors_total{job=\"stellar-footprint-service\"}[24h])))",
           "format": "table",
           "instant": true,
-          "legendFormat": "{{contract_id}}",
+          "legendFormat": "{{network}} - {{error_type}}",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Top 10 Most Simulated Contract IDs",
+      "title": "RPC Errors by Network & Type (24h)",
       "type": "table"
     }
   ],

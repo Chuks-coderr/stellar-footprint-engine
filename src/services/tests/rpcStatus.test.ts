@@ -50,6 +50,66 @@ describe("sanitizeRpcUrl (#40)", () => {
   });
 });
 
+describe("sanitizeRpcUrl credential redaction (#254)", () => {
+  const secrets = ["p1", "p2", "secret1", "secret2"];
+
+  it("masks credentials in every comma-separated RPC URL", () => {
+    const result = sanitizeRpcUrl(
+      "https://u1:p1@a.com?apiKey=secret1,https://u2:p2@b.com?token=secret2",
+    );
+
+    for (const secret of secrets) expect(result).not.toContain(secret);
+  });
+
+  it("masks a later URL when the first URL has only non-sensitive params", () => {
+    const result = sanitizeRpcUrl(
+      "https://a.com?network=testnet,https://u2:p2@b.com?token=secret2",
+    );
+
+    expect(result).toContain("network=testnet");
+    expect(result).not.toContain("p2");
+    expect(result).not.toContain("secret2");
+  });
+
+  it("never returns unredacted credentials for malformed URLs", () => {
+    const malformed = [
+      "not a url https://u1:p1@a.com?apiKey=secret1",
+      "://u1:p1@a.com?apiKey=secret1",
+      "u1:p1@a.com?apiKey=secret1",
+      "//u1:p1@a.com?apiKey=secret1",
+    ];
+
+    for (const url of malformed) {
+      const result = sanitizeRpcUrl(url);
+      for (const secret of secrets) expect(result).not.toContain(secret);
+    }
+  });
+});
+
+describe("getRpcStats multi-URL credential masking (#254)", () => {
+  const originalTestnetUrl = process.env.TESTNET_RPC_URL;
+
+  afterEach(() => {
+    if (originalTestnetUrl !== undefined)
+      process.env.TESTNET_RPC_URL = originalTestnetUrl;
+    else delete process.env.TESTNET_RPC_URL;
+  });
+
+  it("masks credentials in every comma-separated RPC URL", () => {
+    process.env.TESTNET_RPC_URL =
+      "https://u1:p1@a.com?apiKey=secret1,https://u2:p2@b.com?token=secret2";
+
+    const stats = getRpcStats();
+    const testnetStats = stats.find((s) => s.network === "testnet");
+    expect(testnetStats).toBeDefined();
+
+    const serialized = JSON.stringify(testnetStats);
+    for (const secret of ["p1", "p2", "secret1", "secret2"]) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+});
+
 describe("getRpcStats (#40)", () => {
   const originalTestnetUrl = process.env.TESTNET_RPC_URL;
   const originalMainnetUrl = process.env.MAINNET_RPC_URL;

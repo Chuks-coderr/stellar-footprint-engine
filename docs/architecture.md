@@ -15,7 +15,7 @@ sequenceDiagram
     participant Cache as Redis Cache
     participant RPC as Stellar RPC
 
-    Client->>Service: POST /api/simulate { xdr, network }
+    Client->>Service: POST /api/v1/simulate { xdr, network }
 
     Service->>Service: Validate request (XDR present, content-type)
     alt Validation fails

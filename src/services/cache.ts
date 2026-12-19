@@ -120,6 +120,18 @@ export const redisClient = {
       }
     ).set(...args);
   },
+  get: async (key: string): Promise<string | null> => {
+    if (!_redisClient) {
+      throw new Error("Redis client is not initialized");
+    }
+    return _redisClient.get(key);
+  },
+  del: async (key: string): Promise<number> => {
+    if (!_redisClient) {
+      throw new Error("Redis client is not initialized");
+    }
+    return _redisClient.del(key);
+  },
 };
 
 /** Marks the Redis backend healthy/unhealthy (used by event listeners). */

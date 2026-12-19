@@ -1,19 +1,23 @@
 import { logger } from "./logger";
 
 const DEFAULT_FALLBACK_ERROR = "An unexpected RPC error occurred.";
+const MAX_FALLBACK_MESSAGE_LENGTH = 200;
 
 /**
  * Extracts a string message from diverse RPC error shapes (strings, JSON-RPC
  * envelopes, Axios/network errors, Error instances, or malformed objects).
  */
-function extractErrorMessage(raw: unknown): string {
+function extractErrorMessage(
+  raw: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): string {
   if (typeof raw === "string") {
     const trimmed = raw.trim();
     if (trimmed.startsWith("{")) {
       try {
         const parsed: unknown = JSON.parse(trimmed);
         if (parsed && typeof parsed === "object") {
-          return extractErrorMessage(parsed);
+          return extractErrorMessage(parsed, seen);
         }
       } catch {
         // Not valid JSON; treat as plain string
@@ -23,11 +27,16 @@ function extractErrorMessage(raw: unknown): string {
   }
 
   if (raw && typeof raw === "object") {
+    if (seen.has(raw)) {
+      return "";
+    }
+    seen.add(raw);
+
     const obj = raw as Record<string, unknown>;
 
     // Standard JSON-RPC error envelope: { error: { code, message } }
     if (obj.error && typeof obj.error === "object") {
-      const nested = extractErrorMessage(obj.error);
+      const nested = extractErrorMessage(obj.error, seen);
       if (nested) return nested;
     }
     if (typeof obj.error === "string" && obj.error.trim()) {
@@ -38,7 +47,7 @@ function extractErrorMessage(raw: unknown): string {
     if (obj.response && typeof obj.response === "object") {
       const resp = obj.response as Record<string, unknown>;
       if (resp.data !== undefined) {
-        const fromData = extractErrorMessage(resp.data);
+        const fromData = extractErrorMessage(resp.data, seen);
         if (fromData) return fromData;
       }
       if (typeof resp.statusText === "string" && resp.statusText.trim()) {
@@ -98,14 +107,24 @@ export function sanitizeRpcError(raw: unknown): SanitizedRpcError {
     .replace(/^Error:\s*/i, "")
     .trim();
 
-  // Strip file paths (Unix and Windows)
-  sanitized = sanitized.replace(/(?:\/[\w.\-/]+|[A-Za-z]:\\[\w.\-\\]+)/g, "");
-
-  // Strip internal URLs (http/https with hostnames)
-  sanitized = sanitized.replace(/https?:\/\/[^\s"')]+/g, "");
+  // Strip internal URLs (http/https/ws/wss with credentials, ports, paths, query strings) BEFORE file paths
+  sanitized = sanitized.replace(/(?:https?|wss?):\/\/[^\s"')]+/gi, "");
 
   // Strip provider-specific identifiers (e.g. API keys in path segments)
   sanitized = sanitized.replace(/\/v\d+\/[A-Za-z0-9_-]{20,}/g, "");
+
+  // Strip file paths (Unix and Windows)
+  sanitized = sanitized.replace(/(?:\/[\w.\-/]+|[A-Za-z]:\\[\w.\-\\]+)/g, "");
+
+  // Scrub IPv4 and IPv6 addresses (with optional :port)
+  sanitized = sanitized.replace(
+    /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g,
+    "[REDACTED_IP]",
+  );
+  sanitized = sanitized.replace(
+    /\[[0-9a-fA-F:]+\](?::\d+)?|(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}/g,
+    "[REDACTED_IP]",
+  );
 
   sanitized = sanitized.trim();
 
@@ -152,7 +171,16 @@ export function sanitizeRpcError(raw: unknown): SanitizedRpcError {
     return { message: "RPC network error. Please try again." };
   }
 
-  return { message: sanitized || DEFAULT_FALLBACK_ERROR };
+  if (!sanitized) {
+    return { message: DEFAULT_FALLBACK_ERROR };
+  }
+
+  const capped =
+    sanitized.length > MAX_FALLBACK_MESSAGE_LENGTH
+      ? `${sanitized.slice(0, MAX_FALLBACK_MESSAGE_LENGTH)}...`
+      : sanitized;
+
+  return { message: capped };
 }
 
 /**

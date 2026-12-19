@@ -51,7 +51,7 @@ When the breaker is open, the `call` method throws an error with `circuitOpen: t
 - **Fast failure**: Clients receive a `503` immediately rather than waiting for the full timeout, improving perceived reliability.
 - **Prevents pile-up**: Stops the RPC from being flooded with retries while it is recovering.
 - **Automatic recovery**: The half-open probe removes the need for manual intervention when the RPC comes back online.
-- **Observable**: The breaker state and failure count are exposed via `GET /health` for monitoring and alerting.
+- **Observable**: The breaker state and failure count are exposed via `GET /api/v1/health/ready` for monitoring and alerting.
 - **Configurable**: Thresholds can be tuned per environment without code changes.
 
 ### Negative
@@ -78,4 +78,4 @@ When the breaker is open, the `call` method throws an error with `circuitOpen: t
 
 ## Related Issues
 
-- [Issue #76: Add circuit breaker for RPC calls](https://github.com/Dafuriousis/Stellar-Footprint-Service/issues/76)
+- [Issue #76: Add circuit breaker for RPC calls](https://github.com/Mossad-esc/stellar-footprint-engine/issues/76)

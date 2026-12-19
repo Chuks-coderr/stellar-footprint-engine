@@ -1,5 +1,6 @@
-import { createClient } from 'redis';
-import { CACHE_SCHEMA_VERSION } from '../src/constants';
+import Redis from "ioredis";
+
+import { CACHE_SCHEMA_VERSION } from "../src/constants";
 
 /**
  * CLI utility to flush obsolete versioned cache keys from Redis.
@@ -10,18 +11,17 @@ import { CACHE_SCHEMA_VERSION } from '../src/constants';
  * Example:
  *   pnpm run cache:flush-version v1
  *
- * This scans for keys matching `sfe:<version>:*` and deletes them in batches
- * using SCAN (never KEYS) to avoid blocking the Redis server.
+ * This scans for keys matching `sfe:<version>:*` and unlinks them in batches
+ * using SCAN + UNLINK (never KEYS) to avoid blocking the Redis server.
  */
 
-const KEY_PREFIX = 'sfe';
+const KEY_PREFIX = "sfe";
 const SCAN_BATCH_SIZE = 100;
 const DELETE_BATCH_SIZE = 100;
 
 function usage(): never {
-  // eslint-disable-next-line no-console
   console.error(
-    'Usage: pnpm run cache:flush-version <version>\n' +
+    "Usage: pnpm run cache:flush-version <version>\n" +
       `Example: pnpm run cache:flush-version v1\n` +
       `Current schema version: ${CACHE_SCHEMA_VERSION}`,
   );
@@ -34,7 +34,6 @@ function parseVersionArg(argv: string[]): string {
     usage();
   }
   if (!/^[A-Za-z0-9._-]+$/.test(version)) {
-    // eslint-disable-next-line no-console
     console.error(
       `Invalid version "${version}". Only alphanumeric characters, dots, underscores, and hyphens are allowed.`,
     );
@@ -44,46 +43,46 @@ function parseVersionArg(argv: string[]): string {
 }
 
 async function flushVersion(version: string): Promise<number> {
-  const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
-  const client = createClient({ url: redisUrl });
+  const redisUrl = process.env.REDIS_URL ?? "redis://localhost:6379";
+  const client = new Redis(redisUrl, { lazyConnect: true });
 
-  client.on('error', (err) => {
-    // eslint-disable-next-line no-console
-    console.error('Redis client error:', err);
+  client.on("error", (err: Error) => {
+    console.error("Redis client error:", err);
   });
 
   await client.connect();
 
   const pattern = `${KEY_PREFIX}:${version}:*`;
-  let cursor = '0';
+  let cursor = "0";
   let deleted = 0;
   let scanned = 0;
 
   try {
     do {
-      const reply = await client.scan(cursor, {
-        MATCH: pattern,
-        COUNT: SCAN_BATCH_SIZE,
-      });
-      cursor = reply.cursor;
-      const keys = reply.keys;
+      const [nextCursor, keys] = await client.scan(
+        cursor,
+        "MATCH",
+        pattern,
+        "COUNT",
+        SCAN_BATCH_SIZE,
+      );
+      cursor = nextCursor;
       scanned += keys.length;
 
       for (let i = 0; i < keys.length; i += DELETE_BATCH_SIZE) {
         const batch = keys.slice(i, i + DELETE_BATCH_SIZE);
         if (batch.length > 0) {
-          const removed = await client.del(batch);
+          const removed = await client.unlink(...batch);
           deleted += removed;
         }
       }
-    } while (cursor !== '0');
+    } while (cursor !== "0");
   } finally {
     await client.quit();
   }
 
-  // eslint-disable-next-line no-console
   console.log(
-    `Scanned ${scanned} key(s) matching "${pattern}"; deleted ${deleted} key(s).`,
+    `Scanned ${scanned} key(s) matching "${pattern}"; unlinked ${deleted} key(s).`,
   );
 
   return deleted;
@@ -93,10 +92,9 @@ async function main(): Promise<void> {
   const version = parseVersionArg(process.argv);
 
   if (version === CACHE_SCHEMA_VERSION) {
-    // eslint-disable-next-line no-console
     console.warn(
       `Warning: "${version}" is the current CACHE_SCHEMA_VERSION. ` +
-        'Flushing it will remove active cache entries.',
+        "Flushing it will remove active cache entries.",
     );
   }
 
@@ -104,8 +102,7 @@ async function main(): Promise<void> {
     await flushVersion(version);
     process.exit(0);
   } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to flush cache version:', err);
+    console.error("Failed to flush cache version:", err);
     process.exit(1);
   }
 }

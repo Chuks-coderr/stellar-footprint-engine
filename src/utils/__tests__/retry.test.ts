@@ -256,20 +256,36 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
-  it("accepts options.maxRetries overriding the positional param", async () => {
+  it("uses options.maxRetries when positional param is omitted, and positional param takes precedence", async () => {
+    const transientErr = Object.assign(new Error("connect ETIMEDOUT"), {
+      code: "ETIMEDOUT",
+    });
+    const fn1 = jest.fn().mockRejectedValue(transientErr);
+    const options: RetryOptions = { maxRetries: 1 };
+    await Promise.all([
+      expect(withRetry(fn1, "test", undefined, options)).rejects.toThrow(),
+      jest.runAllTimersAsync(),
+    ]);
+    // options.maxRetries=1 → initial call + 1 retry = 2 total
+    expect(fn1).toHaveBeenCalledTimes(2);
+
+    const fn2 = jest.fn().mockRejectedValue(transientErr);
+    await Promise.all([
+      expect(withRetry(fn2, "test", 2, options)).rejects.toThrow(),
+      jest.runAllTimersAsync(),
+    ]);
+    // positional maxRetries=2 takes precedence over options.maxRetries=1 → 3 total
+    expect(fn2).toHaveBeenCalledTimes(3);
+  });
+
+  it("clamps negative maxRetries to 0 and throws the error instead of undefined", async () => {
     const transientErr = Object.assign(new Error("connect ETIMEDOUT"), {
       code: "ETIMEDOUT",
     });
     const fn = jest.fn().mockRejectedValue(transientErr);
 
-    const options: RetryOptions = { maxRetries: 1 };
-    const [result] = await Promise.all([
-      expect(withRetry(fn, "test", 5, options)).rejects.toThrow(),
-      jest.runAllTimersAsync(),
-    ]);
-    void result;
-    // maxRetries=1 → initial call + 1 retry = 2 total
-    expect(fn).toHaveBeenCalledTimes(2);
+    await expect(withRetry(fn, "test", -2)).rejects.toThrow("connect ETIMEDOUT");
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it("honours a custom isRetryable predicate", async () => {
@@ -417,5 +433,104 @@ describe("parseRetryAfterMs", () => {
 
   it("returns undefined for an unparseable string", () => {
     expect(parseRetryAfterMs("not-a-date-or-number")).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #333 — AbortSignal, Retry-After in withRetry, fetch/Axios transient errors
+// ---------------------------------------------------------------------------
+
+describe("isTransientError — fetch/Axios shapes", () => {
+  it("returns true for TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })", () => {
+    const err = new TypeError("fetch failed", {
+      cause: { code: "ECONNRESET" },
+    });
+    expect(isTransientError(err)).toBe(true);
+  });
+
+  it("returns true for err.statusCode", () => {
+    const err = Object.assign(new Error("Service Unavailable"), {
+      statusCode: 503,
+    });
+    expect(isTransientError(err)).toBe(true);
+  });
+
+  it("returns true for Axios err.response?.status", () => {
+    const err = Object.assign(new Error("Too Many Requests"), {
+      response: { status: 429 },
+    });
+    expect(isTransientError(err)).toBe(true);
+  });
+});
+
+describe("withRetry — AbortSignal and Retry-After (#333)", () => {
+  it("rejects immediately when signal is aborted during backoff sleep", async () => {
+    const controller = new AbortController();
+    const transientErr = Object.assign(new Error("read ECONNRESET"), {
+      code: "ECONNRESET",
+    });
+    const fn = jest.fn().mockRejectedValue(transientErr);
+
+    const promise = withRetry(fn, "test", 3, {
+      initialDelayMs: 10_000,
+      maxDelayMs: 10_000,
+      signal: controller.signal,
+    });
+
+    // Let first attempt fail and enter backoff sleep
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.abort(new Error("client disconnected"));
+
+    await expect(promise).rejects.toThrow("client disconnected");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors Retry-After header on 429 responses (bounded by maxDelayMs)", async () => {
+    const delays: number[] = [];
+    const realSetTimeout = global.setTimeout;
+    jest
+      .spyOn(global, "setTimeout")
+      .mockImplementation(
+        (cb: TimerHandler, ms?: number, ...args: unknown[]) => {
+          if (typeof ms === "number") delays.push(ms);
+          return realSetTimeout(cb as () => void, 0, ...args);
+        },
+      );
+
+    const rateLimitErr = Object.assign(new Error("Too Many Requests"), {
+      status: 429,
+      headers: { "retry-after": "2" },
+    });
+    const fn = jest
+      .fn()
+      .mockRejectedValueOnce(rateLimitErr)
+      .mockResolvedValue("ok");
+
+    const [result] = await Promise.all([
+      withRetry(fn, "test", 3, { maxDelayMs: 30_000 }),
+      jest.runAllTimersAsync(),
+    ]);
+    expect(result).toBe("ok");
+    expect(delays[0]).toBe(2000);
+
+    jest.restoreAllMocks();
+  });
+
+  it("retries TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })", async () => {
+    const fetchErr = new TypeError("fetch failed", {
+      cause: { code: "ECONNRESET" },
+    });
+    const fn = jest
+      .fn()
+      .mockRejectedValueOnce(fetchErr)
+      .mockResolvedValue("recovered");
+
+    const [result] = await Promise.all([
+      withRetry(fn, "test", 2),
+      jest.runAllTimersAsync(),
+    ]);
+    expect(result).toBe("recovered");
+    expect(fn).toHaveBeenCalledTimes(2);
   });
 });

@@ -11,7 +11,7 @@ const config: Config = {
   transform: {
     "^.+\\.[tj]sx?$": [
       "ts-jest",
-      { tsconfig: "tsconfig.test.json", diagnostics: false },
+      { tsconfig: "tsconfig.test.json" },
     ],
   },
   // SDK v17 uses ESM dependencies even through its CommonJS entry point.
@@ -24,7 +24,6 @@ const config: Config = {
     "!src/**/*.test.ts",
     "!src/__tests__/**",
     "!src/tests/**",
-    "!src/cli/**",
   ],
   coverageDirectory: "coverage",
   coverageReporters: ["text", "lcov", "json-summary"],

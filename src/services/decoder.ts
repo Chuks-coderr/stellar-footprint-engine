@@ -1,5 +1,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 
+import { validateXdrStructure } from "../utils/validateXdrInput";
+
 export type XdrType = "transaction" | "operation" | "ledger_key" | "auth_entry";
 
 export interface DecodeResult {
@@ -135,6 +137,15 @@ export function decodeXdr(xdr: string, type: XdrType): DecodeResult {
           type,
           error: `Unsupported type. Supported types: transaction, operation, ledger_key, auth_entry`,
         };
+    }
+
+    const structureCheck = validateXdrStructure(decoded);
+    if (!structureCheck.valid) {
+      return {
+        success: false,
+        type,
+        error: structureCheck.error,
+      };
     }
 
     return { success: true, type, decoded };

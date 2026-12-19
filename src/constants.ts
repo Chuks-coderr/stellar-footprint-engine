@@ -248,6 +248,12 @@ export function getErrorCodeByMessage(
   if (message.startsWith("Failed to decode XDR")) {
     return ErrorCode.INVALID_XDR;
   }
+  if (message.startsWith("Unsupported envelope type")) {
+    return ErrorCode.UNSUPPORTED_ENVELOPE_TYPE;
+  }
+  if (message.includes("Batch size exceeds maximum")) {
+    return ErrorCode.BATCH_SIZE_EXCEEDED;
+  }
   if (message.startsWith("Transaction simulation failed:")) {
     return ErrorCode.RPC_SIMULATION_ERROR;
   }
