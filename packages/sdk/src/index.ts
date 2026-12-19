@@ -1,5 +1,9 @@
 export { StellarFootprintClient } from "./client";
 export { StellarFootprintError } from "./errors";
+export {
+  DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+  verifyWebhookSignature,
+} from "./webhook";
 export type {
   AssetInfo,
   AuthEntry,
@@ -9,6 +13,8 @@ export type {
   BatchSimulateOptions,
   BatchSimulateResult,
   BatchTransactionInput,
+  CacheInvalidationResult,
+  ContractCacheInvalidationResult,
   ContractEvent,
   ContractInvocation,
   ContractType,
@@ -24,16 +30,21 @@ export type {
   FootprintInput,
   FootprintStats,
   Network,
+  RequestOptions,
   ResponseEnvelope,
+  RetrySimulationJobResult,
+  RpcEndpointStatus,
   SacContract,
   SignerThresholdReport,
   SimulateOptions,
   SimulateResult,
   SimulationCost,
+  SimulationJob,
   StellarFootprintClientConfig,
   StorageCategory,
   StorageStats,
   TtlExtensionRecommendation,
   TtlInfo,
+  WebhookJobStatus,
   XdrType,
 } from "./types";

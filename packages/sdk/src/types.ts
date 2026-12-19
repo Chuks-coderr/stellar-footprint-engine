@@ -21,6 +21,17 @@ export interface ResponseEnvelope<T = unknown> {
   code?: string;
 }
 
+export interface RequestOptions {
+  /** Optional AbortSignal to cancel the request (no retries on abort). */
+  signal?: AbortSignal;
+  /** Optional Idempotency-Key header for safe retries of mutating requests. */
+  idempotencyKey?: string;
+  /** Optional per-request X-Request-Id correlation header override. */
+  requestId?: string;
+  /** Optional per-request Accept-Language header override. */
+  locale?: string;
+}
+
 export interface StellarFootprintClientConfig {
   /** Base URL of the Stellar Footprint Engine API (default: "http://localhost:3000/api/v1"). */
   baseURL?: string;
@@ -32,6 +43,14 @@ export interface StellarFootprintClientConfig {
   retryDelayMs?: number;
   /** Optional API key sent in the X-API-Key header. */
   apiKey?: string;
+  /** Optional admin key sent in the X-Admin-Key header (and Authorization: Bearer if bearerToken is unset). */
+  adminKey?: string;
+  /** Optional bearer token sent in the Authorization: Bearer header. */
+  bearerToken?: string;
+  /** Optional default X-Request-Id correlation header. */
+  requestId?: string;
+  /** Optional default Accept-Language header (e.g. "en-US", "fr"). */
+  locale?: string;
   /** Additional default headers to include with every request. */
   headers?: Record<string, string>;
   /** Custom fetch implementation (defaults to globalThis.fetch). */
@@ -152,7 +171,7 @@ export interface SimulationCost {
   ttlExtension?: TtlExtensionRecommendation;
 }
 
-export interface SimulateOptions {
+export interface SimulateOptions extends RequestOptions {
   network?: Network;
   webhookUrl?: string;
   ledgerSequence?: number;
@@ -207,7 +226,7 @@ export interface BatchTransactionInput {
   ledgerSequence?: number;
 }
 
-export interface BatchSimulateOptions {
+export interface BatchSimulateOptions extends RequestOptions {
   network?: Network;
 }
 
@@ -219,7 +238,7 @@ export interface BatchSimulateResult {
   results: BatchSimulateItem[];
 }
 
-export interface EstimateFeeOptions {
+export interface EstimateFeeOptions extends RequestOptions {
   cpuInsns?: string;
   memBytes?: string;
   network?: Network;
@@ -246,7 +265,7 @@ export interface FeeEstimate {
   };
 }
 
-export interface DiffFootprintsOptions {
+export interface DiffFootprintsOptions extends RequestOptions {
   network?: Network;
   format?: "json" | "markdown";
 }
@@ -262,4 +281,51 @@ export interface DecodeResult {
   type: XdrType;
   decoded?: unknown;
   error?: string;
+}
+
+export type WebhookJobStatus =
+  | "pending"
+  | "delivered"
+  | "failed"
+  | "dead_letter";
+
+export interface SimulationJob {
+  jobId: string;
+  webhookUrl: string;
+  status: WebhookJobStatus;
+  deliveryStatus: WebhookJobStatus;
+  createdAt: string;
+  completedAt?: string;
+  attempts: number;
+  maxRetries: number;
+  errorMessage?: string;
+  nextRetryAt?: string;
+  result?: SimulateResult;
+}
+
+export interface RetrySimulationJobResult {
+  jobId: string;
+  status: WebhookJobStatus;
+  deliveryStatus: WebhookJobStatus;
+  message: string;
+}
+
+export interface CacheInvalidationResult {
+  message: string;
+  backend: string;
+}
+
+export interface ContractCacheInvalidationResult {
+  success: boolean;
+  purgedKeysCount: number;
+}
+
+export interface RpcEndpointStatus {
+  network: string;
+  url: string;
+  requests: number;
+  errors: number;
+  totalLatencyMs?: number;
+  avgLatencyMs?: number;
+  circuitStatus: string;
 }

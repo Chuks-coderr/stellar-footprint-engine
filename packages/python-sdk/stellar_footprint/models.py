@@ -116,6 +116,15 @@ class FootprintEntry(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class FootprintInput(BaseModel):
+    """Raw footprint ledger key arrays."""
+
+    read_only: List[str] = Field(default_factory=list, alias="readOnly")
+    read_write: List[str] = Field(default_factory=list, alias="readWrite")
+
+    model_config = {"populate_by_name": True}
+
+
 class Footprint(BaseModel):
     read_only: List[FootprintEntry] = Field(default_factory=list, alias="readOnly")
     read_write: List[FootprintEntry] = Field(default_factory=list, alias="readWrite")
@@ -193,6 +202,7 @@ class SimulationResult(BaseModel):
     ttl: Optional[Dict[str, TtlInfo]] = None
     ttl_warnings: Optional[List[str]] = Field(None, alias="ttlWarnings")
     optimized: Optional[bool] = None
+    raw_footprint: Optional[FootprintInput] = Field(None, alias="rawFootprint")
     footprint_stats: Optional[FootprintStats] = Field(None, alias="footprintStats")
     invocation: Optional[ContractInvocation] = None
     auth_entries: Optional[List[AuthEntry]] = Field(None, alias="authEntries")
@@ -200,11 +210,15 @@ class SimulationResult(BaseModel):
     cost: Optional[SimulationCost] = None
     resource_fee: Optional[str] = Field(None, alias="resourceFee")
     error: Optional[str] = None
+    code: Optional[str] = None
     contract_id: Optional[str] = Field(None, alias="contractId")
     required_signers: Optional[List[str]] = Field(None, alias="requiredSigners")
     threshold: Optional[int] = None
     cache_hit: Optional[bool] = Field(None, alias="cacheHit")
     warnings: Optional[List[str]] = None
+    accepted: Optional[bool] = None
+    job_id: Optional[str] = Field(None, alias="jobId")
+    status: Optional[str] = None
 
     model_config = {"populate_by_name": True}
 
@@ -240,10 +254,68 @@ class FootprintDiff(BaseModel):
     ``POST /api/v1/footprint/diff``.
     """
 
-    added: Optional[Footprint] = None
-    removed: Optional[Footprint] = None
-    moved: Optional[Dict[str, List[FootprintEntry]]] = None
-    unchanged: Optional[Footprint] = None
+    added: Optional[FootprintInput] = None
+    removed: Optional[FootprintInput] = None
+    unchanged: Optional[FootprintInput] = None
+
+
+class SimulationJob(BaseModel):
+    """Status of an async webhook simulation job."""
+
+    job_id: str = Field(..., alias="jobId")
+    webhook_url: str = Field(..., alias="webhookUrl")
+    status: str
+    delivery_status: str = Field(..., alias="deliveryStatus")
+    created_at: str = Field(..., alias="createdAt")
+    completed_at: Optional[str] = Field(None, alias="completedAt")
+    attempts: int
+    max_retries: int = Field(..., alias="maxRetries")
+    error_message: Optional[str] = Field(None, alias="errorMessage")
+    next_retry_at: Optional[str] = Field(None, alias="nextRetryAt")
+    result: Optional[SimulationResult] = None
+
+    model_config = {"populate_by_name": True}
+
+
+class RetrySimulationJobResult(BaseModel):
+    """Result of retrying a dead-lettered webhook simulation job."""
+
+    job_id: str = Field(..., alias="jobId")
+    status: str
+    delivery_status: str = Field(..., alias="deliveryStatus")
+    message: str
+
+    model_config = {"populate_by_name": True}
+
+
+class CacheInvalidationResult(BaseModel):
+    """Result of flushing the entire cache via ``DELETE /api/v1/cache``."""
+
+    message: str
+    backend: str
+
+
+class ContractCacheInvalidationResult(BaseModel):
+    """Result of invalidating cache entries for a contract."""
+
+    success: bool
+    purged_keys_count: int = Field(..., alias="purgedKeysCount")
+
+    model_config = {"populate_by_name": True}
+
+
+class RpcEndpointStatus(BaseModel):
+    """Live RPC endpoint pool stats and circuit breaker state."""
+
+    network: str
+    url: str
+    requests: int
+    errors: int
+    total_latency_ms: Optional[int] = Field(None, alias="totalLatencyMs")
+    avg_latency_ms: Optional[float] = Field(None, alias="avgLatencyMs")
+    circuit_status: str = Field(..., alias="circuitStatus")
+
+    model_config = {"populate_by_name": True}
 
 
 class ServiceResponse(BaseModel):
@@ -269,6 +341,7 @@ __all__ = [
     "FootprintBreakdown",
     "FootprintStats",
     "FootprintEntry",
+    "FootprintInput",
     "Footprint",
     "ContractInvocation",
     "AuthEntry",
@@ -279,5 +352,10 @@ __all__ = [
     "FeeBreakdownDetail",
     "FeeEstimate",
     "FootprintDiff",
+    "SimulationJob",
+    "RetrySimulationJobResult",
+    "CacheInvalidationResult",
+    "ContractCacheInvalidationResult",
+    "RpcEndpointStatus",
     "ServiceResponse",
 ]

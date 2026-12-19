@@ -141,3 +141,39 @@ jobs:
 
       - name: Validate rendered manifests (ingress + Redis)
         run: /tmp/kubeconform -summary -ignore-missing-schemas /tmp/rendered-extras.yaml
+
+  python-sdk:
+    name: Python SDK (lint, typecheck, test, wheel)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python SDK with dev dependencies
+        run: pip install -e "packages/python-sdk[dev]" hatch
+
+      - name: Lint (ruff)
+        run: ruff check packages/python-sdk
+
+      - name: Type-check (mypy --strict)
+        run: mypy --strict packages/python-sdk/stellar_footprint
+
+      - name: Test (pytest)
+        run: pytest packages/python-sdk --tb=short -q
+
+      - name: Build wheel and verify py.typed
+        working-directory: packages/python-sdk
+        run: |
+          hatch build -t wheel
+          python -c '
+          import glob, zipfile
+          wheels = glob.glob("dist/*.whl")
+          assert wheels, "No wheel built"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+              assert "stellar_footprint/py.typed" in names, f"py.typed missing from {names}"
+          '
