@@ -13,14 +13,32 @@ spec:
     metadata:
       labels:
         app: stellar-footprint-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+        prometheus.io/path: "/metrics"
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: stellar-footprint-service
-          image: stellar-footprint-service:latest
+          image: stellar-footprint-service:1.0.0
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
           ports:
             - containerPort: 3000
           envFrom:
@@ -51,7 +69,7 @@ spec:
               memory: "512Mi"
           livenessProbe:
             httpGet:
-              path: /health/live
+              path: /api/v1/health/live
               port: 3000
             initialDelaySeconds: 5
             periodSeconds: 10
@@ -59,9 +77,15 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /health/ready
+              path: /api/v1/health/ready
               port: 3000
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

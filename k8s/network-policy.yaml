@@ -13,7 +13,7 @@ spec:
     - Egress
 
   ingress:
-    # Allow inbound traffic on port 3000 from the ingress controller only
+    # Allow inbound traffic on port 3000 from the ingress controller
     - from:
         - namespaceSelector:
             matchLabels:
@@ -21,6 +21,18 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
+
+    # Allow Prometheus scraping on port 3000 from the monitoring namespace
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
       ports:
         - protocol: TCP
           port: 3000

@@ -3,7 +3,7 @@ const http = require("http");
 const options = {
   host: "localhost",
   port: process.env.PORT || 3000,
-  path: "/api/health/live",
+  path: "/api/v1/health/live",
   timeout: 2000,
 };
 

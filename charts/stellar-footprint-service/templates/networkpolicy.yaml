@@ -13,7 +13,7 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # Allow inbound traffic from the ingress controller only
+    # Allow inbound traffic from the ingress controller
     - from:
         - namespaceSelector:
             matchLabels:
@@ -24,6 +24,21 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.service.targetPort }}
+    {{- if .Values.networkPolicy.monitoring.enabled }}
+    # Allow Prometheus scraping on the metrics endpoint
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoring.namespace }}
+          {{- with .Values.networkPolicy.monitoring.podSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.targetPort }}
+    {{- end }}
   egress:
     # DNS resolution
     - ports:

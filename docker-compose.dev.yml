@@ -5,7 +5,7 @@ services:
   app:
     build:
       target: dev
-    command: npm run dev
+    command: pnpm run dev
     environment:
       - NODE_ENV=development
     ports:
@@ -15,3 +15,10 @@ services:
       - ./src:/app/src:ro
       - ./package.json:/app/package.json:ro
       - ./tsconfig.json:/app/tsconfig.json:ro
+      - ./healthcheck.js:/app/healthcheck.js:ro
+    healthcheck:
+      test: ["CMD", "node", "/app/healthcheck.js"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
