@@ -564,7 +564,7 @@ export async function simulateTransaction(
       let response;
       try {
         response = await withRetry(
-          () => rpcCircuitBreaker.call(simulate),
+          () => rpcCircuitBreaker.call(simulate, network),
           `simulateTransaction:${network}`,
           // rpcClient already retries across the endpoint pool; a second retry
           // loop would multiply attempts against a degraded network.

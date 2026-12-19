@@ -3,6 +3,7 @@ name: Publish Python SDK to PyPI
 on:
   release:
     types: [published]
+  workflow_call:
   workflow_dispatch:
     inputs:
       dry_run:
@@ -36,8 +37,8 @@ jobs:
     name: Build and publish to PyPI
     runs-on: ubuntu-latest
     needs: test
-    # Only publish when triggered by a release event (not manual dry-run)
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    # Only publish when triggered by a release event or workflow_call (not manual dry-run)
+    if: github.event_name != 'workflow_dispatch' || inputs.dry_run == false
     environment:
       name: pypi
       url: https://pypi.org/project/stellar-footprint/

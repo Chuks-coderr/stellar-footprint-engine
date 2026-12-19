@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  packages: write
+  security-events: write
+  id-token: write
 
 jobs:
   release-please:
@@ -32,3 +35,19 @@ jobs:
           echo "### Release Created" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Tag:** \`${{ steps.release.outputs.tag_name }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **URL:** ${{ steps.release.outputs.html_url }}" >> "$GITHUB_STEP_SUMMARY"
+
+  docker-release:
+    name: Docker Build, Scan & Push
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag_name: ${{ needs.release-please.outputs.tag_name }}
+    secrets: inherit
+
+  python-sdk-publish:
+    name: Publish Python SDK
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/python-sdk-publish.yml
+    secrets: inherit

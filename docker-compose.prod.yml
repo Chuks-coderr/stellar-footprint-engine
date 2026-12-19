@@ -69,6 +69,7 @@ services:
       - "9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -122,6 +123,34 @@ services:
         --tls-cert-file /etc/redis/certs/redis.crt
         --tls-key-file /etc/redis/certs/redis.key
         --tls-ca-cert-file /etc/redis/certs/ca.crt
+
+  # Node Exporter for host/system metrics
+  node-exporter:
+    image: prom/node-exporter:v1.7.0
+    ports:
+      - "9100:9100"
+    networks:
+      - monitoring
+    restart: unless-stopped
+
+  # Redis Exporter for Redis metrics
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.58.0
+    environment:
+      - REDIS_ADDR=rediss://redis:6379
+      - REDIS_EXPORTER_TLS_CLIENT_CERT_FILE=/etc/redis/certs/redis.crt
+      - REDIS_EXPORTER_TLS_CLIENT_KEY_FILE=/etc/redis/certs/redis.key
+      - REDIS_EXPORTER_TLS_CA_CERT_FILE=/etc/redis/certs/ca.crt
+    volumes:
+      - ./docker/redis/certs:/etc/redis/certs:ro
+    ports:
+      - "9121:9121"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - monitoring
+    restart: unless-stopped
 
 volumes:
   prometheus_data:

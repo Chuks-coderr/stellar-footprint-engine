@@ -1,8 +1,11 @@
-type State = "closed" | "open" | "half-open";
+import { metrics, type CircuitBreakerState } from "../middleware/metrics";
+
+type State = CircuitBreakerState;
 
 interface CircuitBreakerOptions {
   failureThreshold?: number;
   recoveryTimeMs?: number;
+  network?: string;
 }
 
 export class CircuitBreaker {
@@ -12,10 +15,13 @@ export class CircuitBreaker {
 
   private readonly failureThreshold: number;
   private readonly recoveryTimeMs: number;
+  private readonly network: string;
 
   constructor(options: CircuitBreakerOptions = {}) {
     this.failureThreshold = options.failureThreshold ?? 5;
     this.recoveryTimeMs = options.recoveryTimeMs ?? 30_000;
+    this.network = options.network ?? "default";
+    metrics.recordCircuitBreakerState(this.network, this.state);
   }
 
   getState(): { state: State; failures: number; retryAfter?: number } {
@@ -32,10 +38,12 @@ export class CircuitBreaker {
     return { state: this.state, failures: this.failures };
   }
 
-  async call<T>(fn: () => Promise<T>): Promise<T> {
+  async call<T>(fn: () => Promise<T>, network?: string): Promise<T> {
+    const net = network ?? this.network;
+
     if (this.state === "open") {
       if (Date.now() - (this.openedAt ?? 0) >= this.recoveryTimeMs) {
-        this.state = "half-open";
+        this.setState("half-open", net);
       } else {
         const retryAfter = Math.ceil(
           ((this.openedAt ?? 0) + this.recoveryTimeMs - Date.now()) / 1000,
@@ -52,26 +60,31 @@ export class CircuitBreaker {
 
     try {
       const result = await fn();
-      this.onSuccess();
+      this.onSuccess(net);
       return result;
     } catch (err) {
       if ((err as { circuitOpen?: boolean }).circuitOpen) throw err;
-      this.onFailure();
+      this.onFailure(net);
       throw err;
     }
   }
 
-  private onSuccess(): void {
-    this.failures = 0;
-    this.openedAt = null;
-    this.state = "closed";
+  private setState(nextState: State, network: string): void {
+    this.state = nextState;
+    metrics.recordCircuitBreakerState(network, nextState);
   }
 
-  private onFailure(): void {
+  private onSuccess(network: string): void {
+    this.failures = 0;
+    this.openedAt = null;
+    this.setState("closed", network);
+  }
+
+  private onFailure(network: string): void {
     this.failures += 1;
     if (this.state === "half-open" || this.failures >= this.failureThreshold) {
-      this.state = "open";
       this.openedAt = Date.now();
+      this.setState("open", network);
     }
   }
 }
