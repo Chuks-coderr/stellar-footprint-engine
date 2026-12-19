@@ -2,6 +2,7 @@ import crypto from "crypto";
 
 import { Request, Response, NextFunction } from "express";
 
+import { recordFailure } from "./bruteForce";
 import { redisClient } from "../services/cache";
 
 /**
@@ -64,6 +65,10 @@ export function verifySignature(
   return crypto.timingSafeEqual(sigBuf, expBuf);
 }
 
+function getClientIp(req: Request): string {
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+
 export async function hmacVerify(
   req: Request,
   res: Response,
@@ -79,6 +84,7 @@ export async function hmacVerify(
   const signature = req.headers[WEBHOOK_SIGNATURE_HEADER] as string | undefined;
 
   if (!signature) {
+    await recordFailure(getClientIp(req)).catch(() => {});
     res.status(401).json({ error: "Missing webhook signature" });
     return;
   }
@@ -89,11 +95,13 @@ export async function hmacVerify(
   const nonce = req.headers[REQUEST_NONCE_HEADER] as string | undefined;
 
   if (!timestampHeader) {
+    await recordFailure(getClientIp(req)).catch(() => {});
     res.status(401).json({ error: "Missing x-request-timestamp header" });
     return;
   }
 
   if (!nonce) {
+    await recordFailure(getClientIp(req)).catch(() => {});
     res.status(401).json({ error: "Missing x-request-nonce header" });
     return;
   }
@@ -101,6 +109,7 @@ export async function hmacVerify(
   const timestamp = Number(timestampHeader);
 
   if (!Number.isFinite(timestamp) || !Number.isInteger(timestamp)) {
+    await recordFailure(getClientIp(req)).catch(() => {});
     res.status(401).json({ error: "Invalid request timestamp" });
     return;
   }
@@ -108,6 +117,7 @@ export async function hmacVerify(
   const nowSeconds = Math.floor(Date.now() / 1000);
 
   if (Math.abs(nowSeconds - timestamp) > MAX_TIMESTAMP_DRIFT_SECONDS) {
+    await recordFailure(getClientIp(req)).catch(() => {});
     res.status(401).json({ error: "Request timestamp expired" });
     return;
   }
@@ -128,6 +138,7 @@ export async function hmacVerify(
     sigBuffer.length !== expBuffer.length ||
     !crypto.timingSafeEqual(sigBuffer, expBuffer)
   ) {
+    await recordFailure(getClientIp(req)).catch(() => {});
     res.status(401).json({ error: "Invalid webhook signature" });
     return;
   }
@@ -142,6 +153,7 @@ export async function hmacVerify(
     );
 
     if (result === null) {
+      await recordFailure(getClientIp(req)).catch(() => {});
       res.status(401).json({ error: "Replay detected: nonce already used" });
       return;
     }

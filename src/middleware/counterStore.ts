@@ -42,7 +42,12 @@ class RedisCounterStore implements CounterStore {
   async get(key: string): Promise<IpRecord | null> {
     const raw = await this.client.get(this.prefixed(key));
     if (raw === null) return null;
-    return JSON.parse(raw) as IpRecord;
+    try {
+      return JSON.parse(raw) as IpRecord;
+    } catch (err) {
+      logger.warn({ err, key }, "Failed to parse Redis counter store value");
+      return null;
+    }
   }
 
   async set(key: string, record: IpRecord, ttlMs: number): Promise<void> {
@@ -67,7 +72,61 @@ class RedisCounterStore implements CounterStore {
   }
 }
 
-let _store: CounterStore | null = null;
+class ResilientCounterStore implements CounterStore {
+  private readonly fallback = new InMemoryCounterStore();
+  private healthy: boolean;
+
+  constructor(private readonly redisStore: RedisCounterStore | null) {
+    this.healthy = redisStore !== null;
+  }
+
+  markUnhealthy(): void {
+    this.healthy = false;
+  }
+
+  markHealthy(): void {
+    if (this.redisStore) {
+      this.healthy = true;
+    }
+  }
+
+  private async withFallback<T>(
+    op: (store: CounterStore) => Promise<T>,
+  ): Promise<T> {
+    if (this.healthy && this.redisStore) {
+      try {
+        return await op(this.redisStore);
+      } catch (err) {
+        logger.warn(
+          { err: err instanceof Error ? err.message : err },
+          "Redis counter store operation failed — using in-memory fallback",
+        );
+        this.healthy = false;
+      }
+    }
+    return op(this.fallback);
+  }
+
+  get(key: string): Promise<IpRecord | null> {
+    return this.withFallback((store) => store.get(key));
+  }
+
+  set(key: string, record: IpRecord, ttlMs: number): Promise<void> {
+    return this.withFallback((store) => store.set(key, record, ttlMs));
+  }
+
+  delete(key: string): Promise<void> {
+    return this.withFallback((store) => store.delete(key));
+  }
+
+  async close(): Promise<void> {
+    if (this.redisStore) {
+      await this.redisStore.close();
+    }
+  }
+}
+
+let _store: ResilientCounterStore | null = null;
 
 export function getCounterStore(): CounterStore {
   if (_store) return _store;
@@ -83,12 +142,20 @@ export function getCounterStore(): CounterStore {
         lazyConnect: false,
       });
 
+      const redisStore = new RedisCounterStore(client);
+      const resilient = new ResilientCounterStore(redisStore);
+
       client.on("error", (err: Error) => {
         logger.warn(
           { err: err.message },
           "Redis counter store error — falling back to in-memory",
         );
-        _store = new InMemoryCounterStore();
+        resilient.markUnhealthy();
+      });
+
+      client.on("ready", () => {
+        logger.info("Redis counter store ready — resuming Redis backend");
+        resilient.markHealthy();
       });
 
       client.on("connect", () => {
@@ -99,17 +166,17 @@ export function getCounterStore(): CounterStore {
         logger.warn("Redis counter store reconnecting…");
       });
 
-      _store = new RedisCounterStore(client);
+      _store = resilient;
       logger.info("Counter store backend: Redis");
     } catch (err) {
       logger.warn(
         { err },
         "Failed to initialise Redis counter store — falling back to in-memory",
       );
-      _store = new InMemoryCounterStore();
+      _store = new ResilientCounterStore(null);
     }
   } else {
-    _store = new InMemoryCounterStore();
+    _store = new ResilientCounterStore(null);
     logger.info(
       "Counter store backend: in-memory (BRUTE_FORCE_REDIS_URL / REDIS_URL not set)",
     );
@@ -122,7 +189,7 @@ export function getCounterStore(): CounterStore {
  * Gracefully close the active counter store Redis client on shutdown.
  */
 export async function closeCounterStore(): Promise<void> {
-  if (_store instanceof RedisCounterStore) {
+  if (_store) {
     await _store.close();
   }
   _store = null;

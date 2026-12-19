@@ -2,11 +2,17 @@ import { createHash, timingSafeEqual } from "crypto";
 
 import { Request, Response, NextFunction } from "express";
 
+import { recordFailure } from "./bruteForce";
 import { ErrorCode, HTTP_STATUS } from "../constants";
+import { logger } from "../utils/logger";
 
 export interface ScopedApiKey {
   key: string;
   scopes: string[];
+}
+
+interface CompiledApiKey extends ScopedApiKey {
+  digest: Buffer;
 }
 
 declare global {
@@ -48,16 +54,19 @@ function isAdminKeyHeader(req: Request): boolean {
   return typeof adminKey === "string" && adminKey.trim() !== "";
 }
 
+function getClientIp(req: Request): string {
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+
 function findMatchingKey(
   candidate: string,
-  configuredKeys: ScopedApiKey[],
-): ScopedApiKey | null {
+  configuredKeys: CompiledApiKey[],
+): CompiledApiKey | null {
   const candidateDigest = sha256(candidate);
-  let matched: ScopedApiKey | null = null;
+  let matched: CompiledApiKey | null = null;
 
   for (const entry of configuredKeys) {
-    const keyDigest = sha256(entry.key);
-    if (timingSafeEqual(candidateDigest, keyDigest)) {
+    if (timingSafeEqual(candidateDigest, entry.digest)) {
       matched = entry;
     }
   }
@@ -65,57 +74,67 @@ function findMatchingKey(
   return matched;
 }
 
-/**
- * Resolve the configured scoped API keys.
- * Prefers API_KEYS_CONFIG (JSON map of key -> scopes array, or array of
- * { key, scopes } objects). Falls back to legacy comma-separated API_KEYS,
- * whose keys are granted the wildcard scope "*".
- */
-export function resolveConfiguredKeys(): ScopedApiKey[] {
-  const rawConfig = process.env.API_KEYS_CONFIG;
-  if (rawConfig && rawConfig.trim() !== "") {
-    try {
-      const parsed: unknown = JSON.parse(rawConfig);
-      const entries: ScopedApiKey[] = [];
+let cachedRawConfig: string | undefined;
+let cachedRawKeys: string | undefined;
+let cachedCompiledKeys: CompiledApiKey[] | null = null;
 
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (
-            item &&
-            typeof item === "object" &&
-            typeof (item as { key?: unknown }).key === "string"
-          ) {
-            const scopes = (item as { scopes?: unknown }).scopes;
-            entries.push({
-              key: (item as { key: string }).key,
-              scopes: Array.isArray(scopes)
-                ? scopes.filter((s): s is string => typeof s === "string")
-                : [],
-            });
-          }
-        }
-      } else if (parsed && typeof parsed === "object") {
-        for (const [key, scopes] of Object.entries(
-          parsed as Record<string, unknown>,
-        )) {
+function parseConfiguredKeys(
+  rawConfig: string | undefined,
+  rawKeys: string | undefined,
+): CompiledApiKey[] {
+  if (rawConfig && rawConfig.trim() !== "") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawConfig);
+    } catch (err) {
+      throw new Error(
+        `Invalid API_KEYS_CONFIG JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    const entries: CompiledApiKey[] = [];
+
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { key?: unknown }).key === "string"
+        ) {
+          const key = (item as { key: string }).key;
+          const scopes = (item as { scopes?: unknown }).scopes;
           entries.push({
             key,
             scopes: Array.isArray(scopes)
               ? scopes.filter((s): s is string => typeof s === "string")
               : [],
+            digest: sha256(key),
           });
         }
       }
-
-      if (entries.length > 0) {
-        return entries;
+    } else if (parsed && typeof parsed === "object") {
+      for (const [key, scopes] of Object.entries(
+        parsed as Record<string, unknown>,
+      )) {
+        entries.push({
+          key,
+          scopes: Array.isArray(scopes)
+            ? scopes.filter((s): s is string => typeof s === "string")
+            : [],
+          digest: sha256(key),
+        });
       }
-    } catch {
-      // Fall through to legacy API_KEYS on malformed config
     }
+
+    if (entries.length === 0) {
+      throw new Error(
+        "Invalid API_KEYS_CONFIG: configuration must contain at least one API key",
+      );
+    }
+
+    return entries;
   }
 
-  const rawKeys = process.env.API_KEYS;
   if (!rawKeys || rawKeys.trim() === "") {
     return [];
   }
@@ -124,7 +143,37 @@ export function resolveConfiguredKeys(): ScopedApiKey[] {
     .split(",")
     .map((k) => k.trim())
     .filter(Boolean)
-    .map((key) => ({ key, scopes: ["*"] }));
+    .map((key) => ({ key, scopes: ["*"], digest: sha256(key) }));
+}
+
+function resolveCompiledKeys(): CompiledApiKey[] {
+  const rawConfig = process.env.API_KEYS_CONFIG;
+  const rawKeys = process.env.API_KEYS;
+
+  if (
+    cachedCompiledKeys !== null &&
+    rawConfig === cachedRawConfig &&
+    rawKeys === cachedRawKeys
+  ) {
+    return cachedCompiledKeys;
+  }
+
+  const compiled = parseConfiguredKeys(rawConfig, rawKeys);
+  cachedRawConfig = rawConfig;
+  cachedRawKeys = rawKeys;
+  cachedCompiledKeys = compiled;
+  return compiled;
+}
+
+/**
+ * Resolve the configured scoped API keys.
+ * Prefers API_KEYS_CONFIG (JSON map of key -> scopes array, or array of
+ * { key, scopes } objects). Falls back to legacy comma-separated API_KEYS,
+ * whose keys are granted the wildcard scope "*".
+ * Throws if API_KEYS_CONFIG is non-empty but malformed or empty (fail closed).
+ */
+export function resolveConfiguredKeys(): ScopedApiKey[] {
+  return resolveCompiledKeys();
 }
 
 /**
@@ -138,7 +187,18 @@ export function apiKeyAuth(
   res: Response,
   next: NextFunction,
 ): void {
-  const validKeys = resolveConfiguredKeys();
+  let validKeys: CompiledApiKey[];
+  try {
+    validKeys = resolveCompiledKeys();
+  } catch (err) {
+    logger.error({ err }, "Failed to resolve API_KEYS_CONFIG — failing closed");
+    res.status(HTTP_STATUS.SERVICE_UNAVAILABLE).json({
+      success: false,
+      error: "Service unavailable: invalid API key configuration",
+      code: ErrorCode.INTERNAL_ERROR,
+    });
+    return;
+  }
 
   // If no keys configured, auth is disabled — allow all requests
   if (validKeys.length === 0) {
@@ -154,6 +214,7 @@ export function apiKeyAuth(
   const matched = token ? findMatchingKey(token, validKeys) : null;
 
   if (!matched) {
+    void recordFailure(getClientIp(req)).catch(() => {});
     res.setHeader("WWW-Authenticate", "Bearer");
     res.status(HTTP_STATUS.UNAUTHORIZED).json({
       success: false,
@@ -188,6 +249,7 @@ export function requireScope(scope: string) {
       return next();
     }
 
+    void recordFailure(getClientIp(req)).catch(() => {});
     res.status(HTTP_STATUS.FORBIDDEN).json({
       success: false,
       error: `Forbidden: API key lacks required scope '${scope}'`,
