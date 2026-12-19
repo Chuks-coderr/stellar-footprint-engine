@@ -513,6 +513,14 @@ if (require.main === module) {
     }, 10_000);
     forceExitTimer.unref();
 
+    // Close live WebSocket connections before the HTTP server stops
+    // listening (#299), so in-flight simulations are aborted promptly.
+    try {
+      teardownWs();
+    } catch (wsErr) {
+      logger.error({ err: wsErr }, "Error closing WebSocket gateway");
+    }
+
     server.close(async (err) => {
       clearTimeout(forceExitTimer);
       if (err) {

@@ -12,8 +12,6 @@ import http from "http";
 // Mock the `ws` package so the tests run without it being installed.
 // ---------------------------------------------------------------------------
 
-type FakeListener = (...args: unknown[]) => void;
-
 class FakeWebSocket extends EventEmitter {
   isAlive = true;
   subscriptions?: Set<string>;
@@ -38,12 +36,15 @@ class FakeWebSocket extends EventEmitter {
 }
 
 class FakeWsServer extends EventEmitter {
+  static lastInstance: FakeWsServer | null = null;
+
   clients = new Set<FakeWebSocket>();
   path: string;
 
   constructor(opts: { path?: string } = {}) {
     super();
     this.path = opts.path ?? "/ws";
+    FakeWsServer.lastInstance = this;
   }
 
   close(): void {
@@ -106,15 +107,6 @@ function makeServer(): http.Server {
   return http.createServer();
 }
 
-function getWss(): FakeWsServer {
-  // After attachWsGateway is called the FakeWsServer constructor was called;
-  // the last instance is the one in use.
-  const { Server } = jest.requireMock("ws") as { Server: typeof FakeWsServer };
-  // We retrieve it from the module's internal state via the mock
-  // by accessing the most-recently constructed instance.
-  return (Server as unknown as { _instance: FakeWsServer })._instance;
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -127,28 +119,11 @@ describe("attachWsGateway", () => {
     jest.clearAllMocks();
     ledgerCloseListeners.clear();
 
-    const { Server } = jest.requireMock("ws") as {
-      Server: new (opts: Record<string, unknown>) => FakeWsServer;
-    };
-
-    // Patch Server constructor to record the last instance
-    let lastInstance: FakeWsServer | null = null;
-    jest
-      .spyOn(
-        jest.requireMock("ws") as { Server: typeof FakeWsServer },
-        "Server",
-      )
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .mockImplementation(function (this: any, opts: Record<string, unknown>) {
-        lastInstance = new FakeWsServer(opts) as FakeWsServer;
-        return lastInstance;
-      });
-
     const server = makeServer();
     teardown = attachWsGateway(server);
 
-    // Grab the server from the last constructed instance
-    wss = lastInstance!;
+    // Grab the server from the most recently constructed fake instance
+    wss = FakeWsServer.lastInstance as FakeWsServer;
   });
 
   afterEach(() => {
@@ -187,15 +162,14 @@ describe("attachWsGateway", () => {
       expect(msg.type).toBe("error");
     });
 
-    it("subscribes to simulate channel", () => {
+    it("rejects subscribe to the removed simulate channel", () => {
       ws.emit(
         "message",
         JSON.stringify({ action: "subscribe", channel: "simulate" }),
       );
-      const reply = JSON.parse(ws.sent[0]) as { type: string; channel: string };
-      expect(reply.type).toBe("subscribed");
-      expect(reply.channel).toBe("simulate");
-      expect(ws.subscriptions?.has("simulate")).toBe(true);
+      const reply = JSON.parse(ws.sent[0]) as { type: string };
+      expect(reply.type).toBe("error");
+      expect(ws.subscriptions?.has("simulate")).toBe(false);
     });
 
     it("subscribes to network_status channel", () => {
@@ -220,16 +194,30 @@ describe("attachWsGateway", () => {
     it("unsubscribes from a channel", () => {
       ws.emit(
         "message",
-        JSON.stringify({ action: "subscribe", channel: "simulate" }),
+        JSON.stringify({ action: "subscribe", channel: "network_status" }),
       );
       ws.sent = [];
       ws.emit(
         "message",
-        JSON.stringify({ action: "unsubscribe", channel: "simulate" }),
+        JSON.stringify({ action: "unsubscribe", channel: "network_status" }),
       );
       const reply = JSON.parse(ws.sent[0]) as { type: string };
       expect(reply.type).toBe("unsubscribed");
-      expect(ws.subscriptions?.has("simulate")).toBe(false);
+      expect(ws.subscriptions?.has("network_status")).toBe(false);
+    });
+
+    it("rejects non-object JSON payloads (#298)", () => {
+      for (const raw of ["null", "123", '"str"', "[]"]) {
+        ws.sent = [];
+        ws.emit("message", raw);
+        expect(ws.sent.length).toBeGreaterThan(0);
+        const reply = JSON.parse(ws.sent[0]) as {
+          type: string;
+          message: string;
+        };
+        expect(reply.type).toBe("error");
+        expect(reply.message).toBe("Message must be a JSON object");
+      }
     });
 
     it("returns error for missing xdr on simulate action", async () => {
@@ -240,19 +228,83 @@ describe("attachWsGateway", () => {
       expect(reply.error).toMatch(/xdr/i);
     });
 
+    it("sends simulation_error with code invalid_xdr for bad base64", async () => {
+      ws.emit(
+        "message",
+        JSON.stringify({ action: "simulate", xdr: "not-base64!!" }),
+      );
+      await new Promise((r) => setImmediate(r));
+      const reply = JSON.parse(ws.sent[ws.sent.length - 1]) as {
+        type: string;
+        code: string;
+        error: string;
+      };
+      expect(reply.type).toBe("simulation_error");
+      expect(reply.code).toBe("invalid_xdr");
+      expect(mockSimulate).not.toHaveBeenCalled();
+    });
+
+    it("sends simulation_error with code invalid_network", async () => {
+      ws.emit(
+        "message",
+        JSON.stringify({
+          action: "simulate",
+          xdr: "AAAAAgAAAAE=",
+          network: "mainnet?",
+        }),
+      );
+      await new Promise((r) => setImmediate(r));
+      const reply = JSON.parse(ws.sent[ws.sent.length - 1]) as {
+        type: string;
+        code: string;
+      };
+      expect(reply.type).toBe("simulation_error");
+      expect(reply.code).toBe("invalid_network");
+      expect(mockSimulate).not.toHaveBeenCalled();
+    });
+
+    it("rate limits excessive simulate frames (#296)", async () => {
+      const frame = JSON.stringify({
+        action: "simulate",
+        xdr: "AAAAAgAAAAE=",
+      });
+      for (let i = 0; i < 5; i += 1) {
+        ws.emit("message", frame);
+      }
+      ws.sent = [];
+      ws.emit("message", frame);
+      const reply = JSON.parse(ws.sent[0]) as {
+        type: string;
+        code: string;
+        message: string;
+      };
+      expect(reply.type).toBe("error");
+      expect(reply.code).toBe("rate_limited");
+      expect(reply.message).toBe("Simulate rate limit exceeded");
+    });
+
     it("calls simulateTransaction and sends simulation_result", async () => {
       ws.emit(
         "message",
         JSON.stringify({
           action: "simulate",
-          xdr: "AAAA==",
+          xdr: "AAAAAgAAAAE=",
           network: "testnet",
+          id: "corr-1",
         }),
       );
       await new Promise((r) => setImmediate(r)); // flush promises
-      const reply = JSON.parse(ws.sent[ws.sent.length - 1]) as { type: string };
+      const reply = JSON.parse(ws.sent[ws.sent.length - 1]) as {
+        type: string;
+        id?: string;
+      };
       expect(reply.type).toBe("simulation_result");
-      expect(mockSimulate).toHaveBeenCalledWith("AAAA==", "testnet");
+      expect(reply.id).toBe("corr-1");
+      expect(mockSimulate).toHaveBeenCalledWith(
+        "AAAAAgAAAAE=",
+        "testnet",
+        expect.anything(),
+      );
     });
 
     it("sends simulation_error when simulateTransaction rejects", async () => {
@@ -261,17 +313,21 @@ describe("attachWsGateway", () => {
         "message",
         JSON.stringify({
           action: "simulate",
-          xdr: "AAAA==",
+          xdr: "AAAAAgAAAAE=",
           network: "testnet",
+          id: 7,
         }),
       );
       await new Promise((r) => setImmediate(r));
       const reply = JSON.parse(ws.sent[ws.sent.length - 1]) as {
         type: string;
+        code: string;
         error: string;
+        id?: number;
       };
       expect(reply.type).toBe("simulation_error");
       expect(reply.error).toMatch(/RPC failure/);
+      expect(reply.id).toBe(7);
     });
 
     it("returns error for unknown action", () => {
@@ -315,7 +371,7 @@ describe("attachWsGateway", () => {
     it("does not broadcast to clients not subscribed to network_status", () => {
       const ws = new FakeWebSocket();
       wss.simulateConnection(ws);
-      // subscribe to simulate, NOT network_status
+      // subscribe to simulate (now rejected), NOT network_status
       ws.emit(
         "message",
         JSON.stringify({ action: "subscribe", channel: "simulate" }),
@@ -336,9 +392,9 @@ describe("attachWsGateway", () => {
       wss.simulateConnection(ws);
       ws.emit(
         "message",
-        JSON.stringify({ action: "subscribe", channel: "simulate" }),
+        JSON.stringify({ action: "subscribe", channel: "network_status" }),
       );
-      expect(ws.subscriptions?.has("simulate")).toBe(true);
+      expect(ws.subscriptions?.has("network_status")).toBe(true);
 
       ws.emit("close");
       expect(ws.subscriptions?.size).toBe(0);

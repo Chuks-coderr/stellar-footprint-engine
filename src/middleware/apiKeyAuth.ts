@@ -178,6 +178,26 @@ export function resolveConfiguredKeys(): ScopedApiKey[] {
 }
 
 /**
+ * Verify a candidate API token against the configured keys.
+ * Shared by the HTTP middleware and the WebSocket upgrade path (#296).
+ * When no keys are configured auth is disabled and every token is accepted,
+ * mirroring the middleware's open-access behavior.
+ */
+export function verifyApiKeyToken(token: string | null | undefined): boolean {
+  const configuredKeys = resolveConfiguredKeys();
+
+  if (configuredKeys.length === 0) {
+    return true;
+  }
+
+  if (!token) {
+    return false;
+  }
+
+  return findMatchingKey(token, configuredKeys) !== null;
+}
+
+/**
  * API key authentication middleware.
  * If API_KEYS env var is set (comma-separated), all /api/v1/* routes
  * require a valid `Authorization: Bearer <key>` or `X-API-Key: <key>` header.

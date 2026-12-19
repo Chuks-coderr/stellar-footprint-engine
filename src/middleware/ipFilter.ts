@@ -127,6 +127,25 @@ function getClientIp(req: Request): string {
   return normalizeIp(req.ip || req.socket.remoteAddress || "");
 }
 
+/**
+ * True when the IP matches an entry of the IP_DENYLIST/IP_BLOCKLIST.
+ * Shared with the WebSocket upgrade path (#296); accepts raw socket
+ * addresses, which are normalized before matching.
+ */
+export function isIpBlocked(ip: string): boolean {
+  const normalized = normalizeIp(ip ?? "");
+  return blocklist.length > 0 && matchesAny(normalized, blocklist);
+}
+
+/**
+ * True when the IP is permitted by the IP_ALLOWLIST (open when unset).
+ * Shared with the WebSocket upgrade path (#296).
+ */
+export function isIpAllowed(ip: string): boolean {
+  const normalized = normalizeIp(ip ?? "");
+  return allowlist.length === 0 || matchesAny(normalized, allowlist);
+}
+
 export function ipFilterMiddleware(
   req: Request,
   res: Response,
@@ -134,16 +153,7 @@ export function ipFilterMiddleware(
 ): void {
   const ip = getClientIp(req);
 
-  if (blocklist.length > 0 && matchesAny(ip, blocklist)) {
-    res.status(403).json({
-      success: false,
-      error: "Forbidden",
-      code: ErrorCode.FORBIDDEN,
-    });
-    return;
-  }
-
-  if (allowlist.length > 0 && !matchesAny(ip, allowlist)) {
+  if (isIpBlocked(ip) || !isIpAllowed(ip)) {
     res.status(403).json({
       success: false,
       error: "Forbidden",
