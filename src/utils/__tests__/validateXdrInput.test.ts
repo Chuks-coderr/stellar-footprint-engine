@@ -48,7 +48,10 @@ describe("validateXdrInput", () => {
   });
 
   it("returns error when xdr exceeds 100kb", () => {
-    const oversized = "A".repeat(100 * 1024 + 1);
+    // MAX_BASE64_LENGTH = ceil(100*1024 * 4/3) + 4 = 136537
+    // Use a string longer than that — all valid base64 chars — to trigger the
+    // encoded-length guard before any decoding happens.
+    const oversized = "A".repeat(136538);
     const result = validateXdrInput(oversized);
     expect(result.valid).toBe(false);
     expect(result.code).toBe(ErrorCode.PAYLOAD_TOO_LARGE);

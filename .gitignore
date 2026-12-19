@@ -29,7 +29,7 @@ Thumbs.db
 .cursor/
 .code/
 
-# Test artifacts
+# Test snapshots / artifacts
 apps/contracts/*/test_snapshots/
 proptest-regressions/
 

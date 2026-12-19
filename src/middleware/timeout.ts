@@ -9,11 +9,21 @@ export const TIMEOUT_MS =
     ? parsedTimeout
     : DEFAULT_TIMEOUT_MS;
 
+// SSE (streaming) routes must not be subject to the global request timeout
+// because they legitimately run longer than SIMULATE_TIMEOUT_MS. Any route
+// whose response type is text/event-stream is exempt.
+const SSE_PATH_RE = /\/simulate\/batch\/stream/;
+
 export function timeoutMiddleware(
   req: Request,
   res: Response,
   next: NextFunction,
 ): void {
+  // Exempt SSE batch-stream endpoint from the global 30 s abort
+  if (SSE_PATH_RE.test(req.path)) {
+    return next();
+  }
+
   const controller = new AbortController();
   res.locals.abortSignal = controller.signal;
 

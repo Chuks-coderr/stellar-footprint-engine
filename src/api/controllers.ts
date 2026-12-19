@@ -224,7 +224,9 @@ export async function simulate(
 
   const xdrCheck = validateXdrInput(xdr);
   if (!xdrCheck.valid) {
-    return next(new AppError(xdrCheck.error!, HTTP_STATUS.BAD_REQUEST));
+    return next(
+      new AppError(xdrCheck.error!, HTTP_STATUS.BAD_REQUEST, xdrCheck.code),
+    );
   }
 
   const xdrValue = xdr!;
@@ -696,7 +698,9 @@ export async function restore(
 
   const xdrCheck = validateXdrInput(xdr);
   if (!xdrCheck.valid) {
-    return next(new AppError(xdrCheck.error!, HTTP_STATUS.BAD_REQUEST));
+    return next(
+      new AppError(xdrCheck.error!, HTTP_STATUS.BAD_REQUEST, xdrCheck.code),
+    );
   }
 
   if (
@@ -957,7 +961,11 @@ export async function estimateFeeController(
     const check = validateXdrInput(xdr);
     if (!check.valid)
       return next(
-        new AppError(check.error ?? "Invalid XDR", HTTP_STATUS.BAD_REQUEST),
+        new AppError(
+          check.error ?? "Invalid XDR",
+          HTTP_STATUS.BAD_REQUEST,
+          check.code,
+        ),
       );
     if (maintenance) {
       try {
@@ -1137,7 +1145,9 @@ export function simulateDryRun(
 
   const xdrCheck = validateXdrInput(xdr);
   if (!xdrCheck.valid) {
-    return next(new AppError(xdrCheck.error!, HTTP_STATUS.BAD_REQUEST));
+    return next(
+      new AppError(xdrCheck.error!, HTTP_STATUS.BAD_REQUEST, xdrCheck.code),
+    );
   }
 
   const net = (network as Network) || DEFAULT_NETWORK;
