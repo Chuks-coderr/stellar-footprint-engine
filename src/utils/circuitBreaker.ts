@@ -2,7 +2,7 @@ import { metrics, type CircuitBreakerState } from "../middleware/metrics";
 
 type State = CircuitBreakerState;
 
-interface CircuitBreakerOptions {
+export interface CircuitBreakerOptions {
   failureThreshold?: number;
   recoveryTimeMs?: number;
   network?: string;
@@ -12,6 +12,7 @@ export class CircuitBreaker {
   private state: State = "closed";
   private failures = 0;
   private openedAt: number | null = null;
+  private halfOpenInFlight = false;
 
   private readonly failureThreshold: number;
   private readonly recoveryTimeMs: number;
@@ -45,17 +46,14 @@ export class CircuitBreaker {
       if (Date.now() - (this.openedAt ?? 0) >= this.recoveryTimeMs) {
         this.setState("half-open", net);
       } else {
-        const retryAfter = Math.ceil(
-          ((this.openedAt ?? 0) + this.recoveryTimeMs - Date.now()) / 1000,
-        );
-        const err = new Error("Circuit breaker is open") as Error & {
-          circuitOpen: true;
-          retryAfter: number;
-        };
-        err.circuitOpen = true;
-        err.retryAfter = Math.max(1, retryAfter);
-        throw err;
+        throw this.createCircuitOpenError();
       }
+    } else if (this.state === "half-open") {
+      if (this.halfOpenInFlight) {
+        throw this.createCircuitOpenError();
+      }
+      this.halfOpenInFlight = true;
+      isHalfOpenProbe = true;
     }
 
     try {
@@ -66,6 +64,10 @@ export class CircuitBreaker {
       if ((err as { circuitOpen?: boolean }).circuitOpen) throw err;
       this.onFailure(net);
       throw err;
+    } finally {
+      if (isHalfOpenProbe) {
+        this.halfOpenInFlight = false;
+      }
     }
   }
 
@@ -101,12 +103,14 @@ const parsedRecoveryTimeMs = parseInt(
   10,
 );
 
-const rpcFailureThreshold = Number.isFinite(parsedFailureThreshold)
-  ? parsedFailureThreshold
-  : DEFAULT_FAILURE_THRESHOLD;
-const rpcRecoveryTimeMs = Number.isFinite(parsedRecoveryTimeMs)
-  ? parsedRecoveryTimeMs
-  : DEFAULT_RECOVERY_TIME_MS;
+const rpcFailureThreshold =
+  Number.isFinite(parsedFailureThreshold) && parsedFailureThreshold > 0
+    ? parsedFailureThreshold
+    : DEFAULT_FAILURE_THRESHOLD;
+const rpcRecoveryTimeMs =
+  Number.isFinite(parsedRecoveryTimeMs) && parsedRecoveryTimeMs > 0
+    ? parsedRecoveryTimeMs
+    : DEFAULT_RECOVERY_TIME_MS;
 
 export const rpcCircuitBreaker = new CircuitBreaker({
   failureThreshold: rpcFailureThreshold,

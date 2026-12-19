@@ -19,6 +19,7 @@ declare global {
   namespace Express {
     interface Request {
       apiKeyScopes?: string[];
+      apiKeyAuthDisabled?: boolean;
     }
   }
 }
@@ -202,11 +203,16 @@ export function apiKeyAuth(
 
   // If no keys configured, auth is disabled — allow all requests
   if (validKeys.length === 0) {
+    req.apiKeyAuthDisabled = true;
     return next();
   }
 
   // Health and public OpenAPI spec endpoints are exempt
-  if (req.path.startsWith("/health") || req.path === "/openapi.json") {
+  if (
+    req.path === "/health" ||
+    req.path.startsWith("/health/") ||
+    req.path === "/openapi.json"
+  ) {
     return next();
   }
 
@@ -238,11 +244,21 @@ export function apiKeyAuth(
  */
 export function requireScope(scope: string) {
   return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.apiKeyAuthDisabled) {
+      return next();
+    }
+
     const scopes = req.apiKeyScopes;
 
-    // Auth disabled (no keys configured) — allow through
+    // Fail closed if apiKeyAuth did not run or did not populate scopes
     if (!scopes) {
-      return next();
+      res.setHeader("WWW-Authenticate", "Bearer");
+      res.status(HTTP_STATUS.UNAUTHORIZED).json({
+        success: false,
+        error: "Unauthorized: authentication required",
+        code: ErrorCode.UNAUTHORIZED,
+      });
+      return;
     }
 
     if (scopes.includes("*") || scopes.includes(scope)) {
