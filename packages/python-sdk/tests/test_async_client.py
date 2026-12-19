@@ -66,6 +66,20 @@ FEE_RESPONSE = {
     },
 }
 
+DETAILED_FEE_BREAKDOWN_RESPONSE = {
+    "baseFee": "100",
+    "resourceFee": "4900",
+    "inclusionFee": "100",
+    "totalStroops": "5000",
+    "totalXlm": "0.0005000",
+    "breakdown": {
+        "cpuFee": "2500",
+        "memoryFee": "1200",
+        "readFee": "700",
+        "overheadFee": "500",
+    },
+}
+
 DIFF_RESPONSE = {
     "success": True,
     "data": {
@@ -153,7 +167,7 @@ async def test_async_simulate_raises_on_connection_error():
         side_effect=httpx.ConnectError("refused")
     )
 
-    async with AsyncStellarFootprintClient(base_url=BASE) as client:
+    async with AsyncStellarFootprintClient(base_url=BASE, retries=0) as client:
         with pytest.raises(StellarFootprintError):
             await client.simulate(xdr="AAABBB")
 
@@ -175,6 +189,70 @@ async def test_async_estimate_fee():
     }
     assert isinstance(fee, FeeEstimate)
     assert fee.total_fee == "5000"
+
+
+@respx.mock
+async def test_async_estimate_fee_restore_and_extend():
+    route = respx.post(f"{BASE}/api/v1/estimate-fee").mock(
+        return_value=httpx.Response(200, json=FEE_RESPONSE)
+    )
+
+    async with AsyncStellarFootprintClient(base_url=BASE) as client:
+        await client.estimate_fee(
+            operation_type="restore",
+            footprint={"readOnly": [], "readWrite": ["KEY1"]},
+        )
+        await client.estimate_fee(
+            operation_type="extend",
+            xdr="EXTEND_XDR",
+            extend_to=600000,
+        )
+
+    restore_body = json.loads(route.calls[0].request.content)
+    assert restore_body == {
+        "network": "testnet",
+        "operationType": "restore",
+        "footprint": {"readOnly": [], "readWrite": ["KEY1"]},
+    }
+
+    extend_body = json.loads(route.calls[1].request.content)
+    assert extend_body == {
+        "network": "testnet",
+        "operationType": "extend",
+        "xdr": "EXTEND_XDR",
+        "extendTo": 600000,
+    }
+
+
+@respx.mock
+async def test_async_cost_breakdown():
+    route = respx.get(f"{BASE}/api/v1/simulate/cost-breakdown").mock(
+        return_value=httpx.Response(200, json=DETAILED_FEE_BREAKDOWN_RESPONSE)
+    )
+
+    async with AsyncStellarFootprintClient(base_url=BASE) as client:
+        breakdown = await client.cost_breakdown(cpu_insns="1000000", mem_bytes="204800")
+
+    assert isinstance(breakdown, DetailedFeeBreakdown)
+    assert breakdown.total_stroops == "5000"
+    assert breakdown.total_xlm == "0.0005000"
+    assert breakdown.breakdown.cpu_fee == "2500"
+    assert route.calls[0].request.url.params["cpuInsns"] == "1000000"
+
+
+@respx.mock
+async def test_async_decode_defaults_to_transaction():
+    route = respx.get(f"{BASE}/api/v1/decode").mock(
+        return_value=httpx.Response(200, json=DECODE_RESPONSE)
+    )
+
+    async with AsyncStellarFootprintClient(base_url=BASE) as client:
+        decoded = await client.decode(xdr="AAABBB")
+
+    assert isinstance(decoded, DecodeResult)
+    assert decoded.success is True
+    assert decoded.type == XdrType.TRANSACTION
+    assert route.calls[0].request.url.params["type"] == "transaction"
 
 
 @respx.mock

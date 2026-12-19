@@ -36,6 +36,9 @@ from .models import (
     ContractEvent,
     ContractInvocation,
     ContractType,
+    CostBreakdownDetail,
+    DecodeResult,
+    DetailedFeeBreakdown,
     FeeBreakdownDetail,
     FeeEstimate,
     Footprint,
@@ -58,6 +61,7 @@ from .models import (
     StorageStats,
     TtlExtensionRecommendation,
     TtlInfo,
+    XdrType,
 )
 from .webhook import verifyWebhookSignature, verify_webhook_signature
 
@@ -74,6 +78,7 @@ __all__ = [
     "Network",
     "StorageCategory",
     "ContractType",
+    "XdrType",
     "AssetInfo",
     "TtlInfo",
     "TtlExtensionRecommendation",
@@ -95,6 +100,9 @@ __all__ = [
     "SimulationResult",
     "FeeBreakdownDetail",
     "FeeEstimate",
+    "CostBreakdownDetail",
+    "DetailedFeeBreakdown",
+    "DecodeResult",
     "FootprintDiff",
     "SimulationJob",
     "RetrySimulationJobResult",

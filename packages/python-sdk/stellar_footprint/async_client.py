@@ -30,6 +30,7 @@ from .models import (
     CacheInvalidationResult,
     ContractCacheInvalidationResult,
     FeeEstimate,
+    Footprint,
     FootprintDiff,
     FootprintInput,
     Network,
@@ -37,6 +38,7 @@ from .models import (
     RpcEndpointStatus,
     SimulationJob,
     SimulationResult,
+    XdrType,
 )
 
 
@@ -58,6 +60,11 @@ class AsyncStellarFootprintClient:
         Default network for requests that accept one (default: testnet).
     timeout:
         Per-request timeout in seconds (default 30).
+    retries:
+        Maximum number of retry attempts on transient failures (429, 5xx,
+        network/connection errors). Defaults to ``2``.
+    retry_delay:
+        Base delay in seconds for exponential backoff (default ``0.25``).
     """
 
     def __init__(
@@ -68,10 +75,7 @@ class AsyncStellarFootprintClient:
         timeout: float = 30.0,
         etag_cache: bool = True,
     ) -> None:
-        self._base_url = (
-            base_url
-            or os.environ.get("SFE_BASE_URL", "http://localhost:3000")
-        ).rstrip("/")
+        self._base_url = normalize_base_url(base_url)
         self._api_key = api_key or os.environ.get("SFE_API_KEY")
         self._admin_key = admin_key or os.environ.get("SFE_ADMIN_KEY")
         self._bearer_token = bearer_token
@@ -84,7 +88,7 @@ class AsyncStellarFootprintClient:
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             timeout=timeout,
-            headers=self._build_headers(),
+            headers=build_headers(self._api_key),
         )
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -141,15 +145,15 @@ class AsyncStellarFootprintClient:
 
     async def estimate_fee(
         self,
-        cpu_insns: str,
-        mem_bytes: str,
+        cpu_insns: Optional[str] = None,
+        mem_bytes: Optional[str] = None,
         network: Optional[Network] = None,
         operation_type: Optional[str] = None,
         request_id: Optional[str] = None,
         locale: Optional[str] = None,
     ) -> FeeEstimate:
         """
-        Request a fee estimate given known resource costs.
+        Request a fee estimate from the service.
         """
         payload: Dict[str, Any] = {
             "cpuInsns": cpu_insns,
@@ -193,7 +197,7 @@ class AsyncStellarFootprintClient:
         locale: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Decode an XDR string to a human-readable Python dict.
+        Decode an XDR string to a typed :class:`~stellar_footprint.models.DecodeResult`.
         """
         params = {"xdr": xdr, "type": xdr_type}
         data = await self._get(
@@ -448,6 +452,16 @@ class AsyncStellarFootprintClient:
                     status_code=resp.status_code,
                     body=body,
                 )
-            return body["data"]
+            except httpx.RequestError as exc:
+                if attempt >= self._retries:
+                    raise StellarFootprintError(f"HTTP request failed: {exc}") from exc
+                await asyncio.sleep(compute_retry_delay(attempt, self._retry_delay))
+                continue
 
-        return body
+            if is_retryable_status(resp.status_code) and attempt < self._retries:
+                await asyncio.sleep(compute_retry_delay(attempt, self._retry_delay, resp))
+                continue
+
+            return unwrap_response(resp)
+
+        raise StellarFootprintError("HTTP request failed after retries")

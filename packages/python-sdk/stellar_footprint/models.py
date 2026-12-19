@@ -40,6 +40,15 @@ class ContractType(str, Enum):
     UNKNOWN = "unknown"
 
 
+class XdrType(str, Enum):
+    """Supported XDR types for the ``/api/v1/decode`` endpoint."""
+
+    TRANSACTION = "transaction"
+    OPERATION = "operation"
+    LEDGER_KEY = "ledger_key"
+    AUTH_ENTRY = "auth_entry"
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Sub-models
 # ──────────────────────────────────────────────────────────────────────────────
@@ -297,8 +306,7 @@ class FeeBreakdownDetail(BaseModel):
 
 class FeeEstimate(BaseModel):
     """
-    Fee estimate returned by ``POST /api/v1/estimate-fee`` or the
-    ``GET /api/v1/simulate/cost-breakdown`` endpoint.
+    Fee estimate returned by ``POST /api/v1/estimate-fee``.
     """
 
     base_fee: str = Field(..., alias="baseFee")
@@ -309,6 +317,41 @@ class FeeEstimate(BaseModel):
     breakdown: Optional[FeeBreakdownDetail] = None
 
     model_config = {"populate_by_name": True}
+
+
+class CostBreakdownDetail(BaseModel):
+    """Itemized resource fee breakdown returned by ``/api/v1/simulate/cost-breakdown``."""
+
+    cpu_fee: str = Field(..., alias="cpuFee")
+    memory_fee: str = Field(..., alias="memoryFee")
+    read_fee: str = Field(..., alias="readFee")
+    overhead_fee: str = Field(..., alias="overheadFee")
+
+    model_config = {"populate_by_name": True}
+
+
+class DetailedFeeBreakdown(BaseModel):
+    """
+    Detailed fee breakdown returned by ``GET /api/v1/simulate/cost-breakdown``.
+    """
+
+    base_fee: str = Field(..., alias="baseFee")
+    resource_fee: str = Field(..., alias="resourceFee")
+    inclusion_fee: str = Field(..., alias="inclusionFee")
+    total_stroops: str = Field(..., alias="totalStroops")
+    total_xlm: str = Field(..., alias="totalXlm")
+    breakdown: CostBreakdownDetail
+
+    model_config = {"populate_by_name": True}
+
+
+class DecodeResult(BaseModel):
+    """Decoded XDR result returned by ``GET /api/v1/decode``."""
+
+    success: bool
+    type: XdrType
+    decoded: Optional[Any] = None
+    error: Optional[str] = None
 
 
 class FootprintDiff(BaseModel):
@@ -400,6 +443,7 @@ __all__ = [
     "Network",
     "StorageCategory",
     "ContractType",
+    "XdrType",
     "AssetInfo",
     "TtlInfo",
     "TtlExtensionRecommendation",
@@ -421,6 +465,9 @@ __all__ = [
     "SimulationResult",
     "FeeBreakdownDetail",
     "FeeEstimate",
+    "CostBreakdownDetail",
+    "DetailedFeeBreakdown",
+    "DecodeResult",
     "FootprintDiff",
     "SimulationJob",
     "RetrySimulationJobResult",

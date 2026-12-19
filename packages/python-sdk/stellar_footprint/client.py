@@ -38,6 +38,7 @@ from .models import (
     RpcEndpointStatus,
     SimulationJob,
     SimulationResult,
+    XdrType,
 )
 
 
@@ -60,6 +61,11 @@ class StellarFootprintClient:
         Defaults to ``Network.TESTNET``.
     timeout:
         Per-request timeout in seconds (default 30).
+    retries:
+        Maximum number of retry attempts on transient failures (429, 5xx,
+        network/connection errors). Defaults to ``2``.
+    retry_delay:
+        Base delay in seconds for exponential backoff (default ``0.25``).
     """
 
     def __init__(
@@ -70,10 +76,7 @@ class StellarFootprintClient:
         timeout: float = 30.0,
         etag_cache: bool = True,
     ) -> None:
-        self._base_url = (
-            base_url
-            or os.environ.get("SFE_BASE_URL", "http://localhost:3000")
-        ).rstrip("/")
+        self._base_url = normalize_base_url(base_url)
         self._api_key = api_key or os.environ.get("SFE_API_KEY")
         self._admin_key = admin_key or os.environ.get("SFE_ADMIN_KEY")
         self._bearer_token = bearer_token
@@ -86,7 +89,7 @@ class StellarFootprintClient:
         self._client = httpx.Client(
             base_url=self._base_url,
             timeout=timeout,
-            headers=self._build_headers(),
+            headers=build_headers(self._api_key),
         )
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -143,22 +146,27 @@ class StellarFootprintClient:
 
     def estimate_fee(
         self,
-        cpu_insns: str,
-        mem_bytes: str,
+        cpu_insns: Optional[str] = None,
+        mem_bytes: Optional[str] = None,
         network: Optional[Network] = None,
         operation_type: Optional[str] = None,
         request_id: Optional[str] = None,
         locale: Optional[str] = None,
     ) -> FeeEstimate:
         """
-        Request a fee estimate from the service given known resource costs.
+        Request a fee estimate from the service.
 
         Parameters
         ----------
-        cpu_insns:      CPU instruction count as a decimal string.
-        mem_bytes:      Memory byte count as a decimal string.
-        network:        Network override.
-        operation_type: ``"invoke"``, ``"restore"``, or ``"extend"``.
+        cpu_insns:       CPU instruction count as a decimal string (required for ``"invoke"``).
+        mem_bytes:       Memory byte count as a decimal string (required for ``"invoke"``).
+        network:         Network override.
+        operation_type:  ``"invoke"``, ``"restore"``, or ``"extend"``.
+        footprint:       Footprint object or ``{"readOnly": [...], "readWrite": [...]}``
+                         for ``"restore"`` / ``"extend"`` estimates.
+        xdr:             Base64-encoded XDR for ``"restore"`` / ``"extend"`` estimates.
+        extend_to:       Target ledger sequence for ``"extend"`` estimates.
+        idempotency_key: Optional ``Idempotency-Key`` header value.
         """
         payload: Dict[str, Any] = {
             "cpuInsns": cpu_insns,
@@ -206,7 +214,7 @@ class StellarFootprintClient:
         locale: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Decode an XDR string to a human-readable Python dict.
+        Decode an XDR string to a typed :class:`~stellar_footprint.models.DecodeResult`.
 
         Parameters
         ----------
@@ -464,6 +472,16 @@ class StellarFootprintClient:
                     status_code=resp.status_code,
                     body=body,
                 )
-            return body["data"]
+            except httpx.RequestError as exc:
+                if attempt >= self._retries:
+                    raise StellarFootprintError(f"HTTP request failed: {exc}") from exc
+                time.sleep(compute_retry_delay(attempt, self._retry_delay))
+                continue
 
-        return body
+            if is_retryable_status(resp.status_code) and attempt < self._retries:
+                time.sleep(compute_retry_delay(attempt, self._retry_delay, resp))
+                continue
+
+            return unwrap_response(resp)
+
+        raise StellarFootprintError("HTTP request failed after retries")
