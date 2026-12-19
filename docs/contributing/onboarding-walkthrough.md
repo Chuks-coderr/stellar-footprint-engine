@@ -85,7 +85,7 @@ flowchart LR
 Looking for a place to start?
 
 1. Browse open GitHub issues with the **`good first issue`** or **`documentation`** label.
-2. Check [ISSUES.md](../../ISSUES.md) for curated starter ideas across API endpoints, docs, tests, and developer experience.
+2. Check the [GitHub Issues](https://github.com/Mossad-esc/stellar-footprint-engine/issues) for curated starter ideas across API endpoints, docs, tests, and developer experience.
 3. Leave a short comment on the issue (e.g., *"I'd like to work on this!"*) so maintainers and other contributors know it's claimed.
 
 ---

@@ -45,7 +45,7 @@ sequenceDiagram
     participant Cache as Redis Cache
     participant RPC as Stellar RPC
 
-    Client->>Service: POST /api/simulate { xdr, network }
+    Client->>Service: POST /api/v1/simulate { xdr, network }
 
     Service->>Service: Validate request (XDR present, content-type)
     alt Validation fails
@@ -186,7 +186,7 @@ To benchmark the service under concurrent load:
 The load test supports two scenarios controlled by the `LOAD_TEST_SCENARIO` environment variable:
 
 - **`health`** (default): Tests the `/health` endpoint
-- **`batch`**: Tests the `/api/simulate/batch` endpoint with 5 transactions per request
+- **`batch`**: Tests the `/api/v1/simulate/batch` endpoint with 5 transactions per request
 
 To run the batch simulation scenario:
 
@@ -202,7 +202,7 @@ This load test runs three concurrency levels against the service:
 - `50` connections
 - `100` connections
 
-**Batch simulation scenario** sends POST requests to `/api/simulate/batch` with 5 Soroban transactions per request, simulating realistic workloads where multiple transactions need footprint extraction.
+**Batch simulation scenario** sends POST requests to `/api/v1/simulate/batch` with 5 Soroban transactions per request, simulating realistic workloads where multiple transactions need footprint extraction.
 
 ### Metrics explained
 
@@ -234,284 +234,6 @@ For batch simulation testing:
 ```bash
 LOAD_TEST_URL=http://localhost:3000 LOAD_TEST_SCENARIO=batch npm run load-test
 ```
-
-### Scaffold from Scratch
-
-If you want to build this project from scratch, here's the complete scaffold:
-
-```bash
-# Create project directory
-mkdir stellar-footprint-service
-cd stellar-footprint-service
-
-# Initialize npm project
-npm init -y
-
-# Install dependencies
-npm install @stellar/stellar-sdk express dotenv
-npm install -D @types/express @types/node ts-node typescript
-
-# Create directory structure
-mkdir -p src/api src/services src/config
-```
-
-Create the following files:
-
-**`package.json`**
-
-```json
-{
-  "name": "stellar-footprint-service",
-  "version": "1.0.0",
-  "description": "Stellar transaction footprint simulation service",
-  "main": "dist/index.js",
-  "scripts": {
-    "build": "tsc",
-    "start": "node dist/index.js",
-    "dev": "ts-node src/index.ts"
-  },
-  "dependencies": {
-    "@stellar/stellar-sdk": "^12.0.0",
-    "express": "^4.18.2",
-    "dotenv": "^16.3.1"
-  },
-  "devDependencies": {
-    "@types/express": "^4.17.21",
-    "@types/node": "^20.10.0",
-    "ts-node": "^10.9.2",
-    "typescript": "^5.3.2"
-  }
-}
-```
-
-**`tsconfig.json`**
-
-```json
-{
-  "compilerOptions": {
-    "target": "ES2020",
-    "module": "commonjs",
-    "lib": ["ES2020"],
-    "outDir": "./dist",
-    "rootDir": "./src",
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "resolveJsonModule": true
-  },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist"]
-}
-```
-
-**`.env`**
-
-```env
-# Stellar Network RPC URLs
-MAINNET_RPC_URL=https://mainnet.stellar.validationcloud.io/v1/<YOUR_API_KEY>
-TESTNET_RPC_URL=https://soroban-testnet.stellar.org
-
-# Secret Keys (never commit real keys)
-MAINNET_SECRET_KEY=your_mainnet_secret_key_here
-TESTNET_SECRET_KEY=your_testnet_secret_key_here
-
-# App Config
-PORT=3000
-NETWORK=testnet
-```
-
-**`src/config/stellar.ts`**
-
-```typescript
-import * as StellarSdk from "@stellar/stellar-sdk";
-import dotenv from "dotenv";
-
-dotenv.config();
-
-export type Network = "mainnet" | "testnet";
-
-interface NetworkConfig {
-  rpcUrl: string;
-  networkPassphrase: string;
-  secretKey: string;
-}
-
-const configs: Record<Network, NetworkConfig> = {
-  mainnet: {
-    rpcUrl: process.env.MAINNET_RPC_URL || "",
-    networkPassphrase: StellarSdk.Networks.PUBLIC,
-    secretKey: process.env.MAINNET_SECRET_KEY || "",
-  },
-  testnet: {
-    rpcUrl:
-      process.env.TESTNET_RPC_URL || "https://soroban-testnet.stellar.org",
-    networkPassphrase: StellarSdk.Networks.TESTNET,
-    secretKey: process.env.TESTNET_SECRET_KEY || "",
-  },
-};
-
-export function getNetworkConfig(network: Network = "testnet"): NetworkConfig {
-  const config = configs[network];
-  if (!config.rpcUrl) {
-    throw new Error(`RPC URL not configured for network: ${network}`);
-  }
-  return config;
-}
-
-export function getRpcServer(
-  network: Network = "testnet",
-): StellarSdk.SorobanRpc.Server {
-  const { rpcUrl } = getNetworkConfig(network);
-  return new StellarSdk.SorobanRpc.Server(rpcUrl, { allowHttp: false });
-}
-```
-
-**`src/services/simulator.ts`**
-
-```typescript
-import * as StellarSdk from "@stellar/stellar-sdk";
-import { Network, getNetworkConfig, getRpcServer } from "../config/stellar";
-
-export interface SimulateResult {
-  success: boolean;
-  footprint?: {
-    readOnly: string[];
-    readWrite: string[];
-  };
-  cost?: {
-    cpuInsns: string;
-    memBytes: string;
-  };
-  error?: string;
-  raw?: StellarSdk.SorobanRpc.Api.SimulateTransactionResponse;
-}
-/**
- * Simulates a Stellar transaction and returns footprint data.
- *
- * @param xdr - Base64 encoded transaction XDR
- * @param network - Stellar network type
- * @returns Simulation result containing footprint and cost
- */
-export async function simulateTransaction(
-  xdr: string,
-  network: Network = "testnet",
-): Promise<SimulateResult> {
-  const server = getRpcServer(network);
-  const { networkPassphrase } = getNetworkConfig(network);
-
-  const tx = StellarSdk.TransactionBuilder.fromXDR(xdr, networkPassphrase);
-  const response = await server.simulateTransaction(tx);
-
-  if (StellarSdk.SorobanRpc.Api.isSimulationError(response)) {
-    return { success: false, error: response.error, raw: response };
-  }
-
-  if (StellarSdk.SorobanRpc.Api.isSimulationRestore(response)) {
-    return {
-      success: false,
-      error: "Transaction requires ledger entry restoration before simulation.",
-      raw: response,
-    };
-  }
-
-  const footprint = response.transactionData?.build().resources().footprint();
-
-  return {
-    success: true,
-    footprint: {
-      readOnly: footprint?.readOnly().map((e) => e.toXDR("base64")) ?? [],
-      readWrite: footprint?.readWrite().map((e) => e.toXDR("base64")) ?? [],
-    },
-    cost: {
-      cpuInsns: response.cost?.cpuInsns ?? "0",
-      memBytes: response.cost?.memBytes ?? "0",
-    },
-    raw: response,
-  };
-}
-```
-
-**`src/api/controllers.ts`**
-
-```typescript
-import { Request, Response } from "express";
-import { simulateTransaction } from "../services/simulator";
-import { Network } from "../config/stellar";
-
-export async function simulate(req: Request, res: Response): Promise<void> {
-  const { xdr, network } = req.body as { xdr?: string; network?: Network };
-
-  if (!xdr) {
-    res.status(400).json({ error: "Missing required field: xdr" });
-    return;
-  }
-
-  const net: Network = network === "mainnet" ? "mainnet" : "testnet";
-
-  try {
-    const result = await simulateTransaction(xdr, net);
-    res.status(result.success ? 200 : 422).json(result);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Unexpected error";
-    res.status(500).json({ error: message });
-  }
-}
-```
-
-**`src/api/routes.ts`**
-
-```typescript
-import { Router } from "express";
-import { simulate } from "./controllers";
-
-const router = Router();
-
-// POST /simulate — accepts { xdr, network } and returns footprint + cost
-router.post("/simulate", simulate);
-
-export default router;
-```
-
-**`src/index.ts`**
-
-```typescript
-import express from "express";
-import dotenv from "dotenv";
-import routes from "./api/routes";
-
-dotenv.config();
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-
-app.use(express.json());
-app.use("/api", routes);
-
-app.listen(PORT, () => {
-  console.log(`stellar-footprint-service running on port ${PORT}`);
-});
-
-export default app;
-```
-
-**`.gitignore`**
-
-```
-node_modules/
-dist/
-.env
-*.log
-.DS_Store
-```
-
-Now run:
-
-```bash
-npm install
-npm run dev
-```
-
-Your service will be running at `http://localhost:3000`!
 
 ---
 
@@ -609,14 +331,7 @@ The playground includes:
 
 You can also test the API using the [Postman collection](./docs/postman/stellar-footprint-service.postman_collection.json). Import this collection into Postman to get started quickly.
 
-### Interactive Documentation
-
-- **Interactive Docs (Scalar):** `GET /docs` — modern interactive documentation with live request testing
-- **Swagger UI:** `GET /api-docs` — classic Swagger documentation (backwards compatible)
-
-> Both documentation UIs are only available in non-production environments.
-
-### `POST /api/simulate`
+### `POST /api/v1/simulate`
 
 Simulate a Soroban transaction and extract its footprint.
 
@@ -676,7 +391,7 @@ Simulate a Soroban transaction and extract its footprint.
 ### Using `curl`
 
 ```bash
-curl -X POST http://localhost:3000/api/simulate \
+curl -X POST http://localhost:3000/api/v1/simulate \
   -H "Content-Type: application/json" \
   -d '{
     "xdr": "AAAAAgAAAADZ1Q...",
@@ -688,7 +403,7 @@ curl -X POST http://localhost:3000/api/simulate \
 
 ```javascript
 async function simulateVote(transactionXdr) {
-  const response = await fetch("http://localhost:3000/api/simulate", {
+  const response = await fetch("http://localhost:3000/api/v1/simulate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -714,7 +429,7 @@ async function simulateVote(transactionXdr) {
 ```python
 import requests
 
-response = requests.post('http://localhost:3000/api/simulate', json={
+response = requests.post('http://localhost:3000/api/v1/simulate', json={
     'xdr': 'AAAAAgAAAADZ1Q...',
     'network': 'testnet'
 })
@@ -744,196 +459,7 @@ stellar-footprint-service/
 ├── tsconfig.json
 ├── .env                        # Environment variables (not committed)
 ├── .gitignore
-├── ISSUES.md                   # 150+ improvement ideas
 └── README.md
-```
-
-### File Breakdown
-
-#### `src/index.ts` — Entry Point
-
-The main application file that bootstraps Express and registers routes.
-
-```typescript
-import express from "express";
-import dotenv from "dotenv";
-import routes from "./api/routes";
-
-dotenv.config();
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-
-app.use(express.json());
-app.use("/api", routes);
-
-app.listen(PORT, () => {
-  console.log(`stellar-footprint-service running on port ${PORT}`);
-});
-
-export default app;
-```
-
-#### `src/config/stellar.ts` — Network Configuration
-
-Manages Stellar network settings (Mainnet/Testnet) and RPC server initialization.
-
-```typescript
-import * as StellarSdk from "@stellar/stellar-sdk";
-import dotenv from "dotenv";
-
-dotenv.config();
-
-export type Network = "mainnet" | "testnet";
-
-interface NetworkConfig {
-  rpcUrl: string;
-  networkPassphrase: string;
-  secretKey: string;
-}
-
-const configs: Record<Network, NetworkConfig> = {
-  mainnet: {
-    rpcUrl: process.env.MAINNET_RPC_URL || "",
-    networkPassphrase: StellarSdk.Networks.PUBLIC,
-    secretKey: process.env.MAINNET_SECRET_KEY || "",
-  },
-  testnet: {
-    rpcUrl:
-      process.env.TESTNET_RPC_URL || "https://soroban-testnet.stellar.org",
-    networkPassphrase: StellarSdk.Networks.TESTNET,
-    secretKey: process.env.TESTNET_SECRET_KEY || "",
-  },
-};
-
-export function getNetworkConfig(network: Network = "testnet"): NetworkConfig {
-  const config = configs[network];
-  if (!config.rpcUrl) {
-    throw new Error(`RPC URL not configured for network: ${network}`);
-  }
-  return config;
-}
-
-export function getRpcServer(
-  network: Network = "testnet",
-): StellarSdk.SorobanRpc.Server {
-  const { rpcUrl } = getNetworkConfig(network);
-  return new StellarSdk.SorobanRpc.Server(rpcUrl, { allowHttp: false });
-}
-```
-
-#### `src/services/simulator.ts` — Core Simulation Logic
-
-Integrates with Stellar SDK to simulate transactions and extract footprints.
-
-```typescript
-import * as StellarSdk from "@stellar/stellar-sdk";
-import { Network, getNetworkConfig, getRpcServer } from "../config/stellar";
-
-export interface SimulateResult {
-  success: boolean;
-  footprint?: {
-    readOnly: string[];
-    readWrite: string[];
-  };
-  cost?: {
-    cpuInsns: string;
-    memBytes: string;
-  };
-  error?: string;
-  raw?: StellarSdk.SorobanRpc.Api.SimulateTransactionResponse;
-}
-
-export async function simulateTransaction(
-  xdr: string,
-  network: Network = "testnet",
-): Promise<SimulateResult> {
-  const server = getRpcServer(network);
-  const { networkPassphrase } = getNetworkConfig(network);
-
-  // Parse XDR into transaction object
-  const tx = StellarSdk.TransactionBuilder.fromXDR(xdr, networkPassphrase);
-
-  // Call Stellar RPC simulateTransaction endpoint
-  const response = await server.simulateTransaction(tx);
-
-  // Handle simulation errors
-  if (StellarSdk.SorobanRpc.Api.isSimulationError(response)) {
-    return { success: false, error: response.error, raw: response };
-  }
-
-  // Handle restoration requirement
-  if (StellarSdk.SorobanRpc.Api.isSimulationRestore(response)) {
-    return {
-      success: false,
-      error: "Transaction requires ledger entry restoration before simulation.",
-      raw: response,
-    };
-  }
-
-  // Extract footprint from simulation response
-  const footprint = response.transactionData?.build().resources().footprint();
-
-  return {
-    success: true,
-    footprint: {
-      readOnly: footprint?.readOnly().map((e) => e.toXDR("base64")) ?? [],
-      readWrite: footprint?.readWrite().map((e) => e.toXDR("base64")) ?? [],
-    },
-    cost: {
-      cpuInsns: response.cost?.cpuInsns ?? "0",
-      memBytes: response.cost?.memBytes ?? "0",
-    },
-    raw: response,
-  };
-}
-```
-
-#### `src/api/controllers.ts` — Request Handlers
-
-Processes incoming HTTP requests and returns simulation results.
-
-```typescript
-import { Request, Response } from "express";
-import { simulateTransaction } from "../services/simulator";
-import { Network } from "../config/stellar";
-
-export async function simulate(req: Request, res: Response): Promise<void> {
-  const { xdr, network } = req.body as { xdr?: string; network?: Network };
-
-  // Validate required fields
-  if (!xdr) {
-    res.status(400).json({ error: "Missing required field: xdr" });
-    return;
-  }
-
-  // Default to testnet if not specified
-  const net: Network = network === "mainnet" ? "mainnet" : "testnet";
-
-  try {
-    const result = await simulateTransaction(xdr, net);
-    res.status(result.success ? 200 : 422).json(result);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Unexpected error";
-    res.status(500).json({ error: message });
-  }
-}
-```
-
-#### `src/api/routes.ts` — API Endpoints
-
-Defines REST API routes and maps them to controllers.
-
-```typescript
-import { Router } from "express";
-import { simulate } from "./controllers";
-
-const router = Router();
-
-// POST /simulate — accepts { xdr, network } and returns footprint + cost
-router.post("/simulate", simulate);
-
-export default router;
 ```
 
 ---
@@ -961,7 +487,7 @@ For a beginner-friendly guide explaining what Soroban footprints are, why they a
 
 ## 🗄️ Caching Guide
 
-For details on the Redis vs in-memory dual-backend strategy, TTL configuration, cache key structure, and when to use `DELETE /cache`, see [docs/guides/caching.md](./docs/guides/caching.md).
+For details on the Redis vs in-memory dual-backend strategy, TTL configuration, cache key structure, and when to use `DELETE /api/v1/cache`, see [docs/guides/caching.md](./docs/guides/caching.md).
 
 ## ⚠️ Error Handling Guide
 
@@ -992,7 +518,7 @@ const xdr = tx.toXDR();
 ### Step 2: Simulate via Service
 
 ```typescript
-const response = await fetch("http://localhost:3000/api/simulate", {
+const response = await fetch("http://localhost:3000/api/v1/simulate", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ xdr, network: "testnet" }),
@@ -1028,7 +554,7 @@ await server.sendTransaction(finalTx);
 - **Rotate secret keys** regularly
 - **Use HTTPS** in production
 - **Validate XDR inputs** to prevent injection attacks
-- **Rate limit** the `/api/simulate` endpoint
+- **Rate limit** the `/api/v1/simulate` endpoint
 - **Sanitize errors** to avoid leaking internal details
 
 To report a security vulnerability, please follow our [Security Policy](./SECURITY.md). Do not open a public issue.
@@ -1057,8 +583,8 @@ To report a security vulnerability, please follow our [Security Policy](./SECURI
 
 ## 📊 Performance Tips
 
-- **Cache simulations** for identical XDRs (see [#28](ISSUES.md))
-- **Batch requests** if simulating multiple transactions (see [#22](ISSUES.md))
+- **Cache simulations** for identical XDRs
+- **Batch requests** if simulating multiple transactions
 - **Use connection pooling** for RPC calls
 - **Monitor RPC latency** and switch providers if needed
 - **Gzip compression** is enabled automatically for responses larger than `COMPRESSION_THRESHOLD` bytes (default: `1024`). Clients must send `Accept-Encoding: gzip`. Tune the threshold via the `COMPRESSION_THRESHOLD` environment variable — lower values compress more aggressively, higher values reduce CPU overhead for small payloads.
@@ -1075,7 +601,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for a full history of changes.
 
 Contributions are welcome! New contributors can follow the [Contributor Onboarding Walkthrough](./docs/contributing/onboarding-walkthrough.md) for a step-by-step path from clone to first merged PR, or see [CONTRIBUTING.md](./CONTRIBUTING.md) for the full reference covering fork/clone setup, local development, code style, commit format, PR process, and issue labels.
 
-Check out [ISSUES.md](ISSUES.md) for 150+ ideas on where to start.
+Check out [GitHub Issues](https://github.com/Mossad-esc/stellar-footprint-engine/issues) for ideas on where to start.
 
 ---
 
@@ -1104,7 +630,7 @@ See the full [Deployment Guide](./docs/deployment.md) for environment variable r
 - [ ] Build OpenAPI/Swagger docs
 - [x] Add deployment guide
 
-See [ISSUES.md](ISSUES.md) for the full list.
+See [GitHub Issues](https://github.com/Mossad-esc/stellar-footprint-engine/issues) for the full list.
 
 ---
 

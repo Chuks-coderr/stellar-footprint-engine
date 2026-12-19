@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-The Stellar Footprint Service exposes a public HTTP API that proxies calls to the Stellar RPC network. Without protection, a single client can exhaust the service's concurrency budget, spike RPC costs, or use the `/simulate` endpoint as a vector for brute-force enumeration of contract states.
+The Stellar Footprint Service exposes a public HTTP API that proxies calls to the Stellar RPC network. Without protection, a single client can exhaust the service's concurrency budget, spike RPC costs, or use the `/api/v1/simulate` endpoint as a vector for brute-force enumeration of contract states.
 
 Two distinct threat profiles must be addressed:
 
@@ -21,7 +21,7 @@ We implement **two independent middleware layers**, each targeting one threat pr
 
 ### Layer 1 — General Rate Limiter (`express-rate-limit`)
 
-`src/middleware/rateLimiter.ts` wraps the `POST /simulate` route with a sliding-window counter using the `express-rate-limit` library.
+`src/middleware/rateLimiter.ts` wraps the `POST /api/v1/simulate` route with a sliding-window counter using the `express-rate-limit` library.
 
 - **Window**: configurable via `RATE_LIMIT_WINDOW_MS` (default 60 000 ms)
 - **Limit**: configurable via `RATE_LIMIT_MAX` (default 60 requests per window)
@@ -29,7 +29,7 @@ We implement **two independent middleware layers**, each targeting one threat pr
 - **Headers**: both draft-7 `RateLimit-*` standard headers and legacy `X-RateLimit-*` headers are emitted so that old and new clients both see the state
 - **Response on violation**: `429` with a JSON body containing `error`, `message`, and `retryAfter` (seconds)
 
-This layer only applies to `/simulate`. Health, decode, and utility endpoints are not rate-limited to avoid blocking monitoring tools and load-balancer probes.
+This layer applies to `/api/v1/simulate` (with dedicated limiters on `/api/v1/decode` and `/api/v1/estimate-fee`). Health endpoints (`/api/v1/health/*`) are not rate-limited to avoid blocking monitoring tools and load-balancer probes.
 
 ### Layer 2 — Brute Force Protection (`bruteForce` middleware)
 
@@ -47,7 +47,7 @@ This layer only applies to `/simulate`. Health, decode, and utility endpoints ar
 |---|---|---|
 | Normal burst traffic | Caps total volume per IP | Not involved |
 | Repeated failures / probing | Not aware of success/failure | Delays then blocks |
-| Applies to | `/simulate` route only | Any route that calls `recordFailure` |
+| Applies to | Rate-limited routes (`/api/v1/simulate`, `/api/v1/decode`, `/api/v1/estimate-fee`) | Any route that calls `recordFailure` |
 | State | Stateless (window counter) | Stateful (success/failure count) |
 
 Combining both layers means a client that sends 60 legitimate requests per minute is not penalised, while a client that sends even 20 *failing* requests within a minute is blocked without needing to hit the global rate limit first.
@@ -111,4 +111,4 @@ The trade-off: in-process state is sufficient when running a single replica or w
 
 ## Related Issues
 
-- [Issue #77: Add ADR 003 for rate limiting strategy](https://github.com/Dafuriousis/Stellar-Footprint-Service/issues/77)
+- [Issue #77: Add ADR 003 for rate limiting strategy](https://github.com/Mossad-esc/stellar-footprint-engine/issues/77)

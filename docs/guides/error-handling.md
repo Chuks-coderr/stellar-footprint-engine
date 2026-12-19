@@ -82,7 +82,15 @@ Content-Type: application/json
 
 ### 401 Unauthorized
 
-The service does not currently issue `401` responses. Authentication is not required for any public endpoint. If you receive a `401`, it is being emitted by an upstream proxy or API gateway.
+Returned when API key authentication is enabled (`API_KEYS` or `API_KEYS_CONFIG` is configured) and the `x-api-key` header (or `Authorization: Bearer <key>` if enabled) is missing or invalid, or when an endpoint requires admin/HMAC authentication (`ADMIN_API_KEY` or `WEBHOOK_VERIFY_SECRET`) and the credentials or signature headers are missing, invalid, or expired.
+
+**Example**
+
+```json
+{
+  "error": "Unauthorized: missing or invalid API key"
+}
+```
 
 ---
 

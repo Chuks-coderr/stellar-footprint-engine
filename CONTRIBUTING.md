@@ -129,7 +129,7 @@ pnpm test
 ```bash
 pnpm run test:coverage
 ```
-This generates a coverage report showing which lines of code are tested and enforces the repository's minimum coverage thresholds (`85%` branches, `90%` functions, `90%` lines, `90%` statements). CI will fail if coverage drops below these thresholds. Aim for high coverage on critical services like `feeEstimator.ts`, `footprintExtractor.ts`, and `simulator.ts`.
+This generates a coverage report showing which lines of code are tested and enforces the repository's minimum coverage thresholds (`60%` branches, `65%` functions, `70%` lines, `70%` statements). CI will fail if coverage drops below these thresholds. Aim for high coverage on critical services like `feeEstimator.ts`, `footprintExtractor.ts`, and `simulator.ts`.
 
 **Run a single test file:**
 ```bash
@@ -157,7 +157,7 @@ pnpm test:integration
 Alternatively, you can run integration tests manually with Redis running:
 
 ```bash
-pnpm test -- --testPathPattern='integration|simulate'
+pnpm test -- --testPathPatterns='integration|simulate'
 ```
 
 When finished, stop Redis:
@@ -166,11 +166,12 @@ When finished, stop Redis:
 docker compose -f docker-compose.test.yml down
 ```
 
-**Environment variables required:**
+**Environment variables used:**
 
-- `STELLAR_HORIZON_URL` — URL to Stellar Horizon server (e.g., `https://horizon.stellar.org`)
-- `STELLAR_RPC_URL` — URL to Stellar RPC endpoint (e.g., `https://soroban-testnet.stellar.org`)
-- `NETWORK_PASSPHRASE` — The network where contracts are deployed (e.g., `Test SDF Network ; September 2015`)
+- `TESTNET_RPC_URL` — URL to Stellar Testnet Soroban RPC endpoint (default: `https://soroban-testnet.stellar.org`)
+- `MAINNET_RPC_URL` — URL to Stellar Mainnet Soroban RPC endpoint
+- `REDIS_URL` — URL to Redis instance (e.g., `redis://localhost:6379`)
+- `NETWORK` — Target network (`testnet`, `mainnet`, or `futurenet`)
 
 These are used by tests in `src/__tests__/integration.test.ts` and `src/__tests__/simulate.integration.test.ts` to verify real API interactions.
 
@@ -237,12 +238,12 @@ Husky runs lint and branch name validation automatically before each commit. Com
 **Automated checks:**
 - **TypeScript files** (`.ts`, `.tsx`): ESLint + Prettier
 - **Other files** (`.js`, `.jsx`, `.json`, `.md`): Prettier
-- **package.json**: `npm audit --audit-level=high` to catch high-severity vulnerabilities
+- **package.json**: `pnpm audit --audit-level=high` to catch high-severity vulnerabilities
 
 Branch names must follow one of these patterns:
 
 - Protected: `main`, `develop`, `live`
-- Prefixed: `feature/`, `fix/`, `refactor/`, `hotfix/`, `release/`, `chore/`, `docs/`
+- Prefixed: `feature/`, `fix/`, `refactor/`, `hotfix/`, `release/`, `conflict/`, `chore/`, `docs/`
 
 ### Pre-push Hooks
 
@@ -250,7 +251,7 @@ Husky runs fast verification checks before `git push` to prevent broken builds f
 
 - **Protected branch checks**: Restricts direct, delete, and force pushes to `main`
 - **TypeScript typecheck**: `pnpm run typecheck`
-- **Fast unit tests**: `pnpm test -- --testPathPattern='unit' --bail --passWithNoTests`
+- **Fast unit tests**: `pnpm test -- --testPathPatterns='unit' --bail --passWithNoTests`
 
 If you need to bypass the pre-push hook in an urgent situation, use:
 

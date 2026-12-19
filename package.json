@@ -118,8 +118,8 @@
     ]
   },
   "validate-branch-name": {
-    "pattern": "^(main|develop|live)$|^(feature|fix|refactor|hotfix|release|conflict|chore)/.+$",
-    "errorMsg": "Branch name must be: main | develop | live\nOr prefixed with: feature/ | fix/ | refactor/ | hotfix/ | release/ | conflict/ | chore/\nExample: feature/my-new-feature"
+    "pattern": "^(main|develop|live)$|^(feature|fix|refactor|hotfix|release|conflict|chore|docs)/.+$",
+    "errorMsg": "Branch name must be: main | develop | live\nOr prefixed with: feature/ | fix/ | refactor/ | hotfix/ | release/ | conflict/ | chore/ | docs/\nExample: feature/my-new-feature"
   },
   "pnpm": {
     "auditConfig": {

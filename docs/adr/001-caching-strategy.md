@@ -21,7 +21,7 @@ We will implement an in-memory LRU (Least Recently Used) cache with an optional 
 
 ### Cache Design
 
-- The cache will store the results of the `/simulate` endpoint (including footprint and cost data) keyed by a hash of the request body (XDR and network).
+- The cache will store the results of the `/api/v1/simulate` endpoint (including footprint and cost data) keyed by a hash of the request body (XDR and network).
 - Each cache entry will have a TTL (time-to-live) after which it will be evicted.
 - The LRU mechanism will evict the least recently used items when the cache reaches its maximum size.
 - If Redis is configured (via environment variables), the service will use Redis as the cache backend, falling back to in-memory LRU if Redis is not available or not configured.
@@ -57,4 +57,4 @@ We will implement an in-memory LRU (Least Recently Used) cache with an optional 
 
 ## Related Issues
 
-- [Issue #28: Add caching to simulation results](https://github.com/Dafuriousis/Stellar-Footprint-Service/issues/28)
+- [Issue #28: Add caching to simulation results](https://github.com/Mossad-esc/stellar-footprint-engine/issues/28)
