@@ -21,7 +21,7 @@ module.exports = {
         PORT: 3000,
       },
       env_staging: {
-        NODE_ENV: "staging",
+        NODE_ENV: "production",
         PORT: 3001,
       },
     },

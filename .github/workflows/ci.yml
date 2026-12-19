@@ -44,7 +44,13 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Lint
-        run: pnpm run lint
+        run: pnpm run lint --max-warnings=0
+
+      - name: Format Check
+        run: pnpm run format:check
+
+      - name: Lint OpenAPI
+        run: pnpm run lint:openapi
 
       - name: Type-check
         run: pnpm run typecheck && pnpm run typecheck:test

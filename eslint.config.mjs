@@ -13,7 +13,6 @@ const config = [
       "**/build",
       "**/target",
       "contracts/**",
-      "scripts/**",
     ],
   },
   {
@@ -70,9 +69,9 @@ const srcConfig = {
   },
 };
 
-// Exempt logger utility and CLI from no-console rule
+// Exempt logger utility, CLI, and scripts from no-console rule
 const loggerExemption = {
-  files: ["src/utils/logger.ts", "src/cli/index.ts"],
+  files: ["src/utils/logger.ts", "src/cli/index.ts", "scripts/**/*.{ts,js}"],
   rules: {
     "no-console": "off",
   },
