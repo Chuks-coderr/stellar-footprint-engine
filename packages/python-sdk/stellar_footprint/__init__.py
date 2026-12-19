@@ -71,6 +71,8 @@ __all__ = [
     # Clients
     "StellarFootprintClient",
     "AsyncStellarFootprintClient",
+    "StellarFootprintWsClient",
+    "AsyncStellarFootprintWsClient",
     # Exceptions
     "StellarFootprintError",
     "ServiceError",

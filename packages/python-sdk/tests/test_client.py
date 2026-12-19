@@ -369,6 +369,12 @@ def test_diff_returns_footprint_diff():
         "after": {"readOnly": ["AAAA", "CCCC"], "readWrite": ["BBBB"]},
     }
 
+    assert route.called
+    sent_payload = json.loads(route.calls[0].request.content)
+    assert sent_payload == {
+        "before": {"readOnly": ["AAAA"], "readWrite": ["BBBB"]},
+        "after": {"readOnly": ["CCCC"], "readWrite": ["BBBB"]},
+    }
     assert isinstance(diff, FootprintDiff)
     assert diff.added is not None
     assert diff.added.read_only == ["CCCC"]

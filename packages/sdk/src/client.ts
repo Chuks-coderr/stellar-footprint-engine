@@ -2,6 +2,8 @@ import { StellarFootprintError } from "./errors";
 import type {
   BatchSimulateOptions,
   BatchSimulateResult,
+  BatchStreamEvent,
+  BatchStreamOptions,
   BatchTransactionInput,
   CacheInvalidationResult,
   ContractCacheInvalidationResult,
@@ -217,6 +219,124 @@ export class StellarFootprintClient {
       requestId: options.requestId,
       locale: options.locale,
     });
+  }
+
+  /**
+   * Stream batch simulation progress and results via Server-Sent Events
+   * (`GET /simulate/batch/stream`).
+   */
+  public async *simulateBatchStream(
+    xdrs: string[],
+    options: BatchStreamOptions = {},
+  ): AsyncIterable<BatchStreamEvent> {
+    if (!Array.isArray(xdrs)) {
+      throw new StellarFootprintError("xdrs must be an array of XDR strings");
+    }
+
+    const params = new URLSearchParams({
+      xdrs: JSON.stringify(xdrs),
+    });
+    if (options.network !== undefined) {
+      params.set("network", options.network);
+    }
+
+    const url = `${this.baseURL}/simulate/batch/stream?${params.toString()}`;
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream",
+      ...this.defaultHeaders,
+    };
+    if (this.apiKey) {
+      headers["x-api-key"] = this.apiKey;
+    }
+
+    const response = await this.fetchImpl(url, {
+      method: "GET",
+      headers,
+      signal: options.signal,
+    });
+
+    if (!response.ok) {
+      let message = `HTTP ${response.status} ${response.statusText}`;
+      try {
+        const errBody = (await response.json()) as { error?: string };
+        if (errBody?.error) message = errBody.error;
+      } catch {
+        // ignore non-JSON error body
+      }
+      throw new StellarFootprintError(message, { status: response.status });
+    }
+
+    if (!response.body) {
+      throw new StellarFootprintError(
+        "Streaming response body is not available",
+      );
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const parseFrame = (rawFrame: string): BatchStreamEvent | null => {
+      const lines = rawFrame.split(/\r?\n/);
+      let eventType = "message";
+      const dataLines: string[] = [];
+
+      for (const line of lines) {
+        if (!line || line.startsWith(":")) {
+          continue;
+        }
+        if (line.startsWith("event:")) {
+          eventType = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+
+      if (dataLines.length === 0) {
+        return null;
+      }
+
+      const rawData = dataLines.join("\n");
+      const parsed = JSON.parse(rawData) as unknown;
+      return {
+        type: eventType,
+        data: parsed,
+      } as BatchStreamEvent;
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundary: RegExpExecArray | null;
+        const frameSep = /\r?\n\r?\n/g;
+        let lastIndex = 0;
+        while ((boundary = frameSep.exec(buffer)) !== null) {
+          const frame = buffer.slice(lastIndex, boundary.index);
+          lastIndex = boundary.index + boundary[0].length;
+          const event = parseFrame(frame);
+          if (event) {
+            yield event;
+          }
+        }
+        if (lastIndex > 0) {
+          buffer = buffer.slice(lastIndex);
+        }
+      }
+
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const event = parseFrame(buffer);
+        if (event) {
+          yield event;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
   }
 
   /**

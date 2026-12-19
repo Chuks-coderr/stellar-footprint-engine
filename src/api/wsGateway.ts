@@ -112,10 +112,12 @@ function handleMessage(ws: WsLike, raw: string): void {
     case "simulate": {
       const xdr = msg.xdr as string | undefined;
       const network = (msg.network as Network | undefined) || DEFAULT_NETWORK;
+      const id = msg.id;
 
       if (!xdr) {
         sendJson(ws, {
           type: "simulation_error",
+          ...(id !== undefined ? { id } : {}),
           error: "Missing required field: xdr",
         });
         return;
@@ -123,11 +125,16 @@ function handleMessage(ws: WsLike, raw: string): void {
 
       simulateTransaction(xdr, network)
         .then((result) => {
-          sendJson(ws, { type: "simulation_result", ...result });
+          sendJson(ws, {
+            type: "simulation_result",
+            ...(id !== undefined ? { id } : {}),
+            ...result,
+          });
         })
         .catch((err: unknown) => {
           sendJson(ws, {
             type: "simulation_error",
+            ...(id !== undefined ? { id } : {}),
             error: err instanceof Error ? err.message : "Simulation failed",
           });
         });

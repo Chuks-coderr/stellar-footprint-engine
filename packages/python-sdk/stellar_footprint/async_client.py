@@ -143,6 +143,38 @@ class AsyncStellarFootprintClient:
         )
         return SimulationResult.model_validate(data)
 
+    async def simulate_batch_stream(
+        self,
+        xdrs: List[str],
+        network: Optional[Network] = None,
+    ) -> AsyncIterator[BatchStreamEvent]:
+        """
+        Stream batch simulation progress and results asynchronously via
+        Server-Sent Events (``GET /api/v1/simulate/batch/stream``).
+        """
+        params: Dict[str, str] = {
+            "xdrs": json.dumps(xdrs),
+            "network": (network or self.network).value,
+        }
+        parser = SseFrameParser()
+        try:
+            async with self._client.stream(
+                "GET",
+                "/api/v1/simulate/batch/stream",
+                params=params,
+                headers={"Accept": "text/event-stream"},
+            ) as resp:
+                if resp.status_code >= 400:
+                    await resp.aread()
+                    self._unwrap(resp)
+                async for chunk in resp.aiter_text():
+                    for event in parser.feed(chunk):
+                        yield event
+                for event in parser.flush():
+                    yield event
+        except httpx.RequestError as exc:
+            raise StellarFootprintError(f"HTTP request failed: {exc}") from exc
+
     async def estimate_fee(
         self,
         cpu_insns: Optional[str] = None,
