@@ -112,7 +112,50 @@ const rpcRecoveryTimeMs =
     ? parsedRecoveryTimeMs
     : DEFAULT_RECOVERY_TIME_MS;
 
-export const rpcCircuitBreaker = new CircuitBreaker({
-  failureThreshold: rpcFailureThreshold,
-  recoveryTimeMs: rpcRecoveryTimeMs,
-});
+type CircuitState = ReturnType<CircuitBreaker["getState"]>;
+
+const STATE_SEVERITY: Record<CircuitState["state"], number> = {
+  closed: 0,
+  "half-open": 1,
+  open: 2,
+};
+
+/**
+ * Registry of RPC circuit breakers scoped by network (or endpoint) key.
+ * A degraded testnet/futurenet must never open the breaker for mainnet.
+ */
+export class RpcCircuitBreakerRegistry {
+  private readonly breakers = new Map<string, CircuitBreaker>();
+
+  /** Return the breaker for `key`, creating it on first use. */
+  get(key: string): CircuitBreaker {
+    let breaker = this.breakers.get(key);
+    if (!breaker) {
+      breaker = new CircuitBreaker({
+        failureThreshold: rpcFailureThreshold,
+        recoveryTimeMs: rpcRecoveryTimeMs,
+      });
+      this.breakers.set(key, breaker);
+    }
+    return breaker;
+  }
+
+  /** Most severe state across all scoped breakers, for readiness reporting. */
+  getState(): CircuitState {
+    let worst: CircuitState = { state: "closed", failures: 0 };
+    for (const breaker of this.breakers.values()) {
+      const state = breaker.getState();
+      if (STATE_SEVERITY[state.state] > STATE_SEVERITY[worst.state]) {
+        worst = state;
+      }
+    }
+    return worst;
+  }
+
+  /** Discard all scoped breakers (used between test runs). */
+  reset(): void {
+    this.breakers.clear();
+  }
+}
+
+export const rpcCircuitBreaker = new RpcCircuitBreakerRegistry();

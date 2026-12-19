@@ -310,13 +310,25 @@ export function guardPayloadSize(
   return response;
 }
 
+/** Query parameter names whose values must never leave the process. */
+const SENSITIVE_PARAM_PATTERN = /key|secret|token|auth|password/i;
+
 /**
- * Sanitize a URL by masking credentials and sensitive query parameters.
- * - Masks basic-auth user:pass in the URL authority.
- * - Replaces query parameter values whose key contains "key", "secret",
- *   "token", "auth", or "password" (case-insensitive) with "***".
+ * Redact credentials from a string that cannot be parsed as a URL.
+ * Masks basic-auth userinfo and sensitive query parameter values so a
+ * malformed URL never leaks an API key or password.
  */
-export function sanitizeRpcUrl(url: string): string {
+function redactUnparseableUrl(url: string): string {
+  return url
+    .replace(/(\/\/|\s|^|,)([^\s/?#@,]+)@/g, "$1***:***@")
+    .replace(
+      /(^|[?&,\s])([^=&#\s,]*?(?:key|secret|token|auth|password)[^=&#\s,]*=)[^&#\s,]*/gi,
+      "$1$2***",
+    );
+}
+
+/** Sanitize a single RPC endpoint URL. */
+function sanitizeSingleRpcUrl(url: string): string {
   try {
     const parsed = new URL(url);
 
@@ -327,18 +339,32 @@ export function sanitizeRpcUrl(url: string): string {
     }
 
     // Mask sensitive query params
-    const sensitivePattern = /key|secret|token|auth|password/i;
     for (const [param] of Array.from(parsed.searchParams.entries())) {
-      if (sensitivePattern.test(param)) {
+      if (SENSITIVE_PARAM_PATTERN.test(param)) {
         parsed.searchParams.set(param, "***");
       }
     }
 
-    return parsed.toString();
+    // A non-special scheme (e.g. `u1:p1@host`) parses with the userinfo in the
+    // path, so redact the serialized form as a final safety net.
+    return redactUnparseableUrl(parsed.toString());
   } catch {
-    // If URL parsing fails, return as-is (best-effort)
-    return url;
+    return redactUnparseableUrl(url);
   }
+}
+
+/**
+ * Sanitize a URL by masking credentials and sensitive query parameters.
+ * - Masks basic-auth user:pass in the URL authority.
+ * - Replaces query parameter values whose key contains "key", "secret",
+ *   "token", "auth", or "password" (case-insensitive) with "***".
+ * - Comma-separated endpoint lists are sanitized entry by entry, otherwise a
+ *   later URL's credentials would be parsed as part of the first URL's path.
+ */
+export function sanitizeRpcUrl(url: string): string {
+  const urls = parseRpcUrls(url);
+  if (urls.length === 0) return redactUnparseableUrl(url);
+  return urls.map(sanitizeSingleRpcUrl).join(", ");
 }
 
 /**
@@ -390,7 +416,7 @@ export function getRpcStats(): RpcEndpointStats[] {
   };
 
   return Object.entries(networkEnvMap)
-    .filter(([, envUrl]) => Boolean(envUrl))
+    .filter(([, envUrl]) => parseRpcUrls(envUrl).length > 0)
     .map(([network, envUrl]) => {
       const entry = rpcStats.get(network);
       const requests = entry?.requests ?? 0;
@@ -400,7 +426,7 @@ export function getRpcStats(): RpcEndpointStats[] {
 
       return {
         network,
-        url: sanitizeRpcUrl(envUrl as string),
+        url: parseRpcUrls(envUrl).map(sanitizeRpcUrl).join(", "),
         requests,
         errors,
         avgLatencyMs: requests > 0 ? totalLatencyMs / requests : 0,

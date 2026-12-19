@@ -244,3 +244,58 @@ describe("CircuitBreaker", () => {
     });
   });
 });
+
+describe("RpcCircuitBreakerRegistry", () => {
+  const failing = () => Promise.reject(new Error("fail"));
+
+  it("returns one breaker per key", () => {
+    const registry = new RpcCircuitBreakerRegistry();
+
+    expect(registry.get("mainnet")).toBe(registry.get("mainnet"));
+    expect(registry.get("mainnet")).not.toBe(registry.get("testnet"));
+  });
+
+  it("does not let a tripped network open other networks", async () => {
+    const registry = new RpcCircuitBreakerRegistry();
+    const futurenet = registry.get("futurenet");
+
+    for (let i = 0; i < 5; i++) {
+      await expect(futurenet.call(failing)).rejects.toThrow("fail");
+    }
+
+    expect(futurenet.getState().state).toBe("open");
+    expect(registry.get("mainnet").getState().state).toBe("closed");
+    await expect(
+      registry.get("mainnet").call(() => Promise.resolve("ok")),
+    ).resolves.toBe("ok");
+  });
+
+  it("reports the most severe state across scoped breakers", async () => {
+    const registry = new RpcCircuitBreakerRegistry();
+
+    for (let i = 0; i < 5; i++) {
+      await expect(registry.get("futurenet").call(failing)).rejects.toThrow();
+    }
+    await expect(registry.get("mainnet").call(failing)).rejects.toThrow();
+
+    expect(registry.getState()).toMatchObject({ state: "open" });
+  });
+
+  it("reports a closed state when no breaker has failed", () => {
+    const registry = new RpcCircuitBreakerRegistry();
+
+    expect(registry.getState()).toEqual({ state: "closed", failures: 0 });
+  });
+
+  it("discards scoped breakers on reset", async () => {
+    const registry = new RpcCircuitBreakerRegistry();
+    for (let i = 0; i < 5; i++) {
+      await expect(registry.get("futurenet").call(failing)).rejects.toThrow();
+    }
+
+    registry.reset();
+
+    expect(registry.get("futurenet").getState().state).toBe("closed");
+    expect(registry.getState().state).toBe("closed");
+  });
+});

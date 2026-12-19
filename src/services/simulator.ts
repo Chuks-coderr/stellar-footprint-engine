@@ -86,6 +86,7 @@ async function fetchTtlInfo(
   server: StellarSdk.rpc.Server,
   footprintEntries: string[],
   response: StellarSdk.rpc.Api.SimulateTransactionSuccessResponse,
+  network: Network,
   keyCache?: LedgerKeyCache,
 ): Promise<Record<string, TtlInfo>> {
   const keys = [...new Set(footprintEntries)].map((value) =>
@@ -128,9 +129,11 @@ async function fetchTtlInfo(
   );
   try {
     for (let offset = 0; offset < missing.length; offset += 200) {
-      const lookup = await rpcCircuitBreaker.call(() =>
-        server.getLedgerEntries(...missing.slice(offset, offset + 200)),
-      );
+      const lookup = await rpcCircuitBreaker
+        .get(network)
+        .call(() =>
+          server.getLedgerEntries(...missing.slice(offset, offset + 200)),
+        );
       for (const entry of lookup.entries) {
         const key = entry.key.toXDR("base64");
         if (touched.has(key) && entry.liveUntilLedgerSeq !== undefined)
@@ -138,7 +141,7 @@ async function fetchTtlInfo(
       }
     }
   } catch {
-    metrics.recordRpcError("unknown", "fetch_ttl_failure");
+    metrics.recordRpcError(network, "fetch_ttl_failure");
   }
   if (StellarSdk.rpc.Api.isSimulationRestore(response)) {
     const restored =
@@ -351,13 +354,13 @@ async function _processSimulationResult(
   const contracts = parsed.contracts;
 
   const [ttl, contractType, accounts] = await Promise.all([
-    fetchTtlInfo(server, allXdrEntries, response, keyCache),
+    fetchTtlInfo(server, allXdrEntries, response, network, keyCache),
     parsed.isSAC
       ? Promise.resolve<ContractType>("sac")
       : contracts.length > 0
         ? detectTokenContract(contracts[0], server, networkPassphrase)
         : Promise.resolve<ContractType>("unknown"),
-    fetchTouchedAccounts(server, allXdrEntries, response, keyCache),
+    fetchTouchedAccounts(server, allXdrEntries, response, network, keyCache),
   ]);
 
   const auth = simulationAuth(response, tx);
@@ -607,6 +610,7 @@ export async function simulateTransaction(
           server,
           [...new Set(keys.map((key) => key.toXDR("base64")))],
           response,
+          network,
         );
         const ttlWarnings = buildTtlWarnings(ttl);
         return {
@@ -954,6 +958,7 @@ async function fetchTouchedAccounts(
   server: StellarSdk.rpc.Server,
   rawKeys: string[],
   response: StellarSdk.rpc.Api.SimulateTransactionSuccessResponse,
+  network: Network,
   keyCache?: LedgerKeyCache,
 ): Promise<Map<string, StellarSdk.xdr.AccountEntry>> {
   const accounts = new Map<string, StellarSdk.xdr.AccountEntry>();
@@ -983,13 +988,13 @@ async function fetchTouchedAccounts(
     );
   try {
     for (let i = 0; i < keys.length; i += 200) {
-      const entries = await rpcCircuitBreaker.call(() =>
-        server.getLedgerEntries(...keys.slice(i, i + 200)),
-      );
+      const entries = await rpcCircuitBreaker
+        .get(network)
+        .call(() => server.getLedgerEntries(...keys.slice(i, i + 200)));
       for (const entry of entries.entries) put(entry.val);
     }
   } catch {
-    metrics.recordRpcError("unknown", "fetch_signer_weights_failure");
+    metrics.recordRpcError(network, "fetch_signer_weights_failure");
   }
   return accounts;
 }
