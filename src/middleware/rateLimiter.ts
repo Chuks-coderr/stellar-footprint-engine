@@ -1,6 +1,9 @@
 import type { NextFunction, Request, Response } from "express";
 
 import { ErrorCode } from "../constants";
+import { getRedisClient } from "../services/cache";
+import { logger } from "../utils/logger";
+import { rateLimiterFallbackTotal } from "../utils/metrics";
 
 /**
  * Token Bucket rate limiter.
@@ -94,28 +97,39 @@ interface RedisLike {
 // ---------------------------------------------------------------------------
 
 let cachedRedis: RedisLike | null | undefined;
+let fallbackWarned = false;
 
 function resolveRedis(): RedisLike | null {
   if (cachedRedis !== undefined) {
     return cachedRedis;
   }
   try {
-    // Lazily require to avoid a hard dependency / circular imports.
-
-    const mod = require("../config/redis");
-    const candidate =
-      mod?.redisClient ?? mod?.redis ?? mod?.default ?? mod?.client ?? null;
+    const candidate = getRedisClient();
     cachedRedis =
-      candidate && typeof candidate.eval === "function" ? candidate : null;
+      candidate && typeof candidate.eval === "function"
+        ? (candidate as unknown as RedisLike)
+        : null;
   } catch {
     cachedRedis = null;
   }
   return cachedRedis ?? null;
 }
 
+function warnFallbackOnce(reason: string): void {
+  if (fallbackWarned) {
+    return;
+  }
+  fallbackWarned = true;
+  logger.warn(
+    `Rate limiter falling back to in-memory token buckets (${reason}). ` +
+      "Distributed rate limiting across replicas is disabled.",
+  );
+}
+
 /** Test hook: override the resolved Redis client (pass null to force fallback). */
 export function __setRedisClientForTests(client: RedisLike | null): void {
   cachedRedis = client;
+  fallbackWarned = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -287,9 +301,17 @@ export async function consumeToken(
         const tokens = Number(raw[1]);
         return buildResult(allowed, tokens, config, nowMs);
       }
-    } catch {
-      // Fall through to in-memory on any Redis error.
+      warnFallbackOnce("unexpected Redis eval response");
+      rateLimiterFallbackTotal.inc({ reason: "unexpected_response" });
+    } catch (err) {
+      warnFallbackOnce(
+        `Redis error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      rateLimiterFallbackTotal.inc({ reason: "redis_error" });
     }
+  } else {
+    warnFallbackOnce("no Redis client configured");
+    rateLimiterFallbackTotal.inc({ reason: "no_redis_client" });
   }
   return consumeMemory(key, config, nowMs, cost);
 }
@@ -393,3 +415,21 @@ export const feeRateLimiter = createTokenBucketLimiter({
   ),
   keyPrefix: "ratelimit:tb:fee",
 });
+
+// ---------------------------------------------------------------------------
+// Startup diagnostics
+// ---------------------------------------------------------------------------
+
+const rateLimitBackend = resolveRedis() ? "redis" : "in-memory";
+if (rateLimitBackend === "redis") {
+  logger.info("Rate limiting backend: Redis (distributed token buckets)");
+} else {
+  logger.warn(
+    "Rate limiting backend: in-memory (per-instance only; set REDIS_URL to enable distributed limiting)",
+  );
+}
+
+/** Returns the active rate limiting backend ("redis" or "in-memory"). */
+export function getRateLimitBackend(): "redis" | "in-memory" {
+  return resolveRedis() ? "redis" : "in-memory";
+}

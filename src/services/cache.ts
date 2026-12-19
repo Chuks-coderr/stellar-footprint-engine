@@ -833,6 +833,19 @@ function buildRedisClient(): RedisClient | ClusterClient | null {
   return null;
 }
 
+/**
+ * Returns the active shared ioredis client (standalone, sentinel, or cluster),
+ * or `null` when Redis is not configured. Lazily initialises the cache so
+ * callers (e.g. the rate limiter) share the same connection pool.
+ */
+export function getSharedRedisClient(): RedisClient | ClusterClient | null {
+  if (!_redisClient) {
+    // Trigger lazy initialisation of the cache/Redis client.
+    getCache();
+  }
+  return _redisClient;
+}
+
 export function getCache(): CacheService {
   if (_cache) return _cache;
 

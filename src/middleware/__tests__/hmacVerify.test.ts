@@ -24,15 +24,27 @@ jest.mock("../../services/cache", () => ({
   redisClient: { set: (...args: unknown[]) => mockSet(...args) },
 }));
 
-function sign(body: object, secret: string): string {
-  const raw = Buffer.from(JSON.stringify(body));
-  return `sha256=${crypto.createHmac("sha256", secret).update(raw).digest("hex")}`;
+function sign(
+  body: object,
+  secret: string,
+  headers: Record<string, string>,
+  rawBody?: Buffer,
+): string {
+  const raw = rawBody ?? Buffer.from(JSON.stringify(body));
+  const timestamp = headers[REQUEST_TIMESTAMP_HEADER];
+  const nonce = headers[REQUEST_NONCE_HEADER];
+  const message = Buffer.concat([
+    Buffer.from(`${timestamp}.${nonce}.`),
+    raw,
+  ]);
+  return `sha256=${crypto.createHmac("sha256", secret).update(message).digest("hex")}`;
 }
 
 function makeReqRes(
   signature?: string,
   body: object = BODY,
   extraHeaders: Record<string, string> = {},
+  rawBody?: Buffer,
 ) {
   const res = {
     status: jest.fn().mockReturnThis(),
@@ -45,6 +57,7 @@ function makeReqRes(
   const req = {
     headers,
     body,
+    ...(rawBody ? { rawBody } : {}),
   } as unknown as Request;
 
   return { req, res };
@@ -72,7 +85,12 @@ afterEach(() => {
 
 describe("hmacVerify (#342)", () => {
   it("calls next() for a valid signature with fresh timestamp and nonce", async () => {
-    const { req, res } = makeReqRes(sign(BODY, SECRET), BODY, freshHeaders());
+    const headers = freshHeaders();
+    const { req, res } = makeReqRes(
+      sign(BODY, SECRET, headers),
+      BODY,
+      headers,
+    );
     await hmacVerify(req, res, next);
     expect(next).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
@@ -104,7 +122,12 @@ describe("hmacVerify (#342)", () => {
 
   it("returns 401 when secret is not configured", async () => {
     delete process.env.WEBHOOK_VERIFY_SECRET;
-    const { req, res } = makeReqRes(sign(BODY, SECRET), BODY, freshHeaders());
+    const headers = freshHeaders();
+    const { req, res } = makeReqRes(
+      sign(BODY, SECRET, headers),
+      BODY,
+      headers,
+    );
     await hmacVerify(req, res, next);
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(
@@ -116,14 +139,61 @@ describe("hmacVerify (#342)", () => {
   });
 
   it("returns 401 when signature is for a different secret", async () => {
+    const headers = freshHeaders();
     const { req, res } = makeReqRes(
-      sign(BODY, "wrong-secret"),
+      sign(BODY, "wrong-secret", headers),
       BODY,
-      freshHeaders(),
+      headers,
     );
     await hmacVerify(req, res, next);
     expect(res.status).toHaveBeenCalledWith(401);
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 Invalid webhook signature when x-request-timestamp is mutated", async () => {
+    const headers = freshHeaders();
+    const signature = sign(BODY, SECRET, headers);
+    const mutated = freshHeaders({
+      [REQUEST_NONCE_HEADER]: headers[REQUEST_NONCE_HEADER],
+    });
+    const { req, res } = makeReqRes(signature, BODY, mutated);
+    await hmacVerify(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: "Invalid webhook signature" }),
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 Invalid webhook signature when x-request-nonce is mutated", async () => {
+    const headers = freshHeaders();
+    const signature = sign(BODY, SECRET, headers);
+    const mutated = freshHeaders({
+      [REQUEST_TIMESTAMP_HEADER]: headers[REQUEST_TIMESTAMP_HEADER],
+    });
+    const { req, res } = makeReqRes(signature, BODY, mutated);
+    await hmacVerify(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: "Invalid webhook signature" }),
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("verifies raw JSON payloads with non-canonical whitespace identically", async () => {
+    const rawBody = Buffer.from(
+      '{\n  "id": "abc123",\n  "event": "simulate.complete"\n}',
+    );
+    const headers = freshHeaders();
+    const { req, res } = makeReqRes(
+      sign(BODY, SECRET, headers, rawBody),
+      BODY,
+      headers,
+      rawBody,
+    );
+    await hmacVerify(req, res, next);
+    expect(next).toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
   });
 });
 
@@ -131,7 +201,11 @@ describe("hmacVerify replay protection (#86)", () => {
   it("returns 401 when timestamp header is missing", async () => {
     const headers = freshHeaders();
     delete (headers as Record<string, string>)[REQUEST_TIMESTAMP_HEADER];
-    const { req, res } = makeReqRes(sign(BODY, SECRET), BODY, headers);
+    const { req, res } = makeReqRes(
+      sign(BODY, SECRET, headers),
+      BODY,
+      headers,
+    );
     await hmacVerify(req, res, next);
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(
@@ -145,7 +219,11 @@ describe("hmacVerify replay protection (#86)", () => {
   it("returns 401 when nonce header is missing", async () => {
     const headers = freshHeaders();
     delete (headers as Record<string, string>)[REQUEST_NONCE_HEADER];
-    const { req, res } = makeReqRes(sign(BODY, SECRET), BODY, headers);
+    const { req, res } = makeReqRes(
+      sign(BODY, SECRET, headers),
+      BODY,
+      headers,
+    );
     await hmacVerify(req, res, next);
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(
@@ -160,10 +238,11 @@ describe("hmacVerify replay protection (#86)", () => {
     const stale = String(
       Math.floor(Date.now() / 1000) - MAX_TIMESTAMP_DRIFT_SECONDS - 1,
     );
+    const headers = freshHeaders({ [REQUEST_TIMESTAMP_HEADER]: stale });
     const { req, res } = makeReqRes(
-      sign(BODY, SECRET),
+      sign(BODY, SECRET, headers),
       BODY,
-      freshHeaders({ [REQUEST_TIMESTAMP_HEADER]: stale }),
+      headers,
     );
     await hmacVerify(req, res, next);
     expect(res.status).toHaveBeenCalledWith(401);
@@ -178,10 +257,11 @@ describe("hmacVerify replay protection (#86)", () => {
     const future = String(
       Math.floor(Date.now() / 1000) + MAX_TIMESTAMP_DRIFT_SECONDS + 1,
     );
+    const headers = freshHeaders({ [REQUEST_TIMESTAMP_HEADER]: future });
     const { req, res } = makeReqRes(
-      sign(BODY, SECRET),
+      sign(BODY, SECRET, headers),
       BODY,
-      freshHeaders({ [REQUEST_TIMESTAMP_HEADER]: future }),
+      headers,
     );
     await hmacVerify(req, res, next);
     expect(res.status).toHaveBeenCalledWith(401);
@@ -189,10 +269,11 @@ describe("hmacVerify replay protection (#86)", () => {
   });
 
   it("returns 401 for a non-numeric timestamp", async () => {
+    const headers = freshHeaders({ [REQUEST_TIMESTAMP_HEADER]: "not-a-number" });
     const { req, res } = makeReqRes(
-      sign(BODY, SECRET),
+      sign(BODY, SECRET, headers),
       BODY,
-      freshHeaders({ [REQUEST_TIMESTAMP_HEADER]: "not-a-number" }),
+      headers,
     );
     await hmacVerify(req, res, next);
     expect(res.status).toHaveBeenCalledWith(401);
@@ -201,10 +282,11 @@ describe("hmacVerify replay protection (#86)", () => {
 
   it("stores the nonce with SET NX and a 600s TTL", async () => {
     const nonce = crypto.randomUUID();
+    const headers = freshHeaders({ [REQUEST_NONCE_HEADER]: nonce });
     const { req, res } = makeReqRes(
-      sign(BODY, SECRET),
+      sign(BODY, SECRET, headers),
       BODY,
-      freshHeaders({ [REQUEST_NONCE_HEADER]: nonce }),
+      headers,
     );
     await hmacVerify(req, res, next);
     expect(next).toHaveBeenCalled();
@@ -223,20 +305,22 @@ describe("hmacVerify replay protection (#86)", () => {
     const nonce = crypto.randomUUID();
     // First request succeeds and claims the nonce.
     mockSet.mockResolvedValueOnce("OK");
+    const firstHeaders = freshHeaders({ [REQUEST_NONCE_HEADER]: nonce });
     const first = makeReqRes(
-      sign(BODY, SECRET),
+      sign(BODY, SECRET, firstHeaders),
       BODY,
-      freshHeaders({ [REQUEST_NONCE_HEADER]: nonce }),
+      firstHeaders,
     );
     await hmacVerify(first.req, first.res, next);
     expect(next).toHaveBeenCalledTimes(1);
 
     // Second request with the same nonce: SET NX returns null.
     mockSet.mockResolvedValueOnce(null);
+    const secondHeaders = freshHeaders({ [REQUEST_NONCE_HEADER]: nonce });
     const second = makeReqRes(
-      sign(BODY, SECRET),
+      sign(BODY, SECRET, secondHeaders),
       BODY,
-      freshHeaders({ [REQUEST_NONCE_HEADER]: nonce }),
+      secondHeaders,
     );
     await hmacVerify(second.req, second.res, next);
     expect(second.res.status).toHaveBeenCalledWith(401);

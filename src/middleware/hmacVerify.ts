@@ -118,6 +118,7 @@ export async function hmacVerify(
 
   const expected = `sha256=${crypto
     .createHmac("sha256", secret)
+    .update(`${timestamp}.${nonce}.`)
     .update(rawBody)
     .digest("hex")}`;
 

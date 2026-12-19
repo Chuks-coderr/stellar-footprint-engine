@@ -117,8 +117,8 @@ function getClientIp(req: Request): string {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      // Take the (count+1)-th from the right: the first untrusted hop.
-      const idx = chain.length - 1 - trustedProxyCount;
+      // Take the Nth from the right: the first untrusted hop.
+      const idx = chain.length - trustedProxyCount;
       if (idx >= 0 && idx < chain.length) {
         return normalizeIp(chain[idx]);
       }

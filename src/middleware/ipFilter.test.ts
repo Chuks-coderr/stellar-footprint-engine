@@ -306,14 +306,94 @@ describe("ipFilterMiddleware", () => {
         headers: { "x-forwarded-for": forwardedFor },
       }) as unknown as Request;
 
-    it("uses the leftmost client IP when a single trusted proxy is configured", () => {
+    it("resolves a single-hop X-Forwarded-For to the real client IP with one trusted proxy", () => {
+      process.env.TRUSTED_PROXY_COUNT = "1";
+      process.env.IP_DENYLIST = "10.0.0.0/8";
+      load();
+
+      const next = jest.fn();
+      middleware(makeProxyReq("127.0.0.1", "10.1.2.3"), makeRes(), next);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("resolves a spoofed X-Forwarded-For to the real client IP with one trusted proxy", () => {
       process.env.TRUSTED_PROXY_COUNT = "1";
       process.env.IP_DENYLIST = "10.0.0.0/8";
       load();
 
       const next = jest.fn();
       middleware(
+        makeProxyReq("127.0.0.1", "1.2.3.4, 10.1.2.3"),
+        makeRes(),
+        next,
+      );
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("does not let a spoofed leftmost entry bypass the denylist with one trusted proxy", () => {
+      process.env.TRUSTED_PROXY_COUNT = "1";
+      process.env.IP_DENYLIST = "10.0.0.0/8";
+      load();
+
+      const next = jest.fn();
+      middleware(
+        makeProxyReq("127.0.0.1", "203.0.113.5, 10.1.2.3"),
+        makeRes(),
+        next,
+      );
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("does not let a spoofed leftmost entry bypass the allowlist with one trusted proxy", () => {
+      process.env.TRUSTED_PROXY_COUNT = "1";
+      process.env.IP_ALLOWLIST = "10.0.0.0/8";
+      load();
+
+      const next = jest.fn();
+      middleware(
+        makeProxyReq("127.0.0.1", "10.1.2.3, 203.0.113.5"),
+        makeRes(),
+        next,
+      );
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("resolves a single-hop X-Forwarded-For to the real client IP with two trusted proxies", () => {
+      process.env.TRUSTED_PROXY_COUNT = "2";
+      process.env.IP_DENYLIST = "10.0.0.0/8";
+      load();
+
+      const next = jest.fn();
+      middleware(
         makeProxyReq("127.0.0.1", "10.1.2.3, 127.0.0.1"),
+        makeRes(),
+        next,
+      );
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("resolves a spoofed X-Forwarded-For to the real client IP with two trusted proxies", () => {
+      process.env.TRUSTED_PROXY_COUNT = "2";
+      process.env.IP_DENYLIST = "10.0.0.0/8";
+      load();
+
+      const next = jest.fn();
+      middleware(
+        makeProxyReq("127.0.0.1", "1.2.3.4, 10.1.2.3, 127.0.0.1"),
+        makeRes(),
+        next,
+      );
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("does not let a spoofed leftmost entry bypass the allowlist with two trusted proxies", () => {
+      process.env.TRUSTED_PROXY_COUNT = "2";
+      process.env.IP_ALLOWLIST = "10.0.0.0/8";
+      load();
+
+      const next = jest.fn();
+      middleware(
+        makeProxyReq("127.0.0.1", "10.1.2.3, 203.0.113.5, 127.0.0.1"),
         makeRes(),
         next,
       );

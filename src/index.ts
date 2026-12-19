@@ -326,8 +326,22 @@ app.use((req, res, next) => {
 const BATCH_BODY_LIMIT = "2mb";
 const DEFAULT_BODY_LIMIT = "250kb";
 
-const batchJsonParser = express.json({ limit: BATCH_BODY_LIMIT });
-const defaultJsonParser = express.json({ limit: DEFAULT_BODY_LIMIT });
+const captureRawBody = (
+  req: Request,
+  _res: Response,
+  buf: Buffer,
+): void => {
+  (req as Request & { rawBody?: Buffer }).rawBody = buf;
+};
+
+const batchJsonParser = express.json({
+  limit: BATCH_BODY_LIMIT,
+  verify: captureRawBody,
+});
+const defaultJsonParser = express.json({
+  limit: DEFAULT_BODY_LIMIT,
+  verify: captureRawBody,
+});
 
 const BATCH_ROUTE_PATTERN = /^\/api\/v1\/(simulate\/batch|batch)(\/|$)/i;
 

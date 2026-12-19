@@ -256,5 +256,62 @@ describe("apiKeyAuth middleware", () => {
         (req as unknown as { apiKeyScopes?: string[] }).apiKeyScopes,
       ).toEqual(["*"]);
     });
+
+    it("does not elevate a low-privilege key sent in X-Admin-Key to admin scope", () => {
+      delete process.env.API_KEYS;
+      process.env.API_KEYS_CONFIG = JSON.stringify({
+        "sim-key": ["simulate"],
+      });
+
+      const req = makeReq("/admin", { "x-admin-key": "sim-key" });
+      const res = makeRes();
+      const next: NextFunction = jest.fn();
+      const scopeNext: NextFunction = jest.fn();
+
+      apiKeyAuth(req, makeRes(), next);
+      requireScope("admin")(req, res, scopeNext);
+
+      expect(
+        (req as unknown as { apiKeyScopes?: string[] }).apiKeyScopes ?? [],
+      ).not.toContain("admin");
+      expect(scopeNext).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error: "Forbidden: API key lacks required scope 'admin'",
+        code: ErrorCode.FORBIDDEN,
+        requiredScope: "admin",
+      });
+    });
+
+    it("does not elevate a low-privilege key when X-Admin-Key is arbitrary", () => {
+      delete process.env.API_KEYS;
+      process.env.API_KEYS_CONFIG = JSON.stringify({
+        "sim-key": ["simulate"],
+      });
+
+      const req = makeReq("/admin", {
+        authorization: "Bearer sim-key",
+        "x-admin-key": "arbitrary",
+      });
+      const res = makeRes();
+      const next: NextFunction = jest.fn();
+      const scopeNext: NextFunction = jest.fn();
+
+      apiKeyAuth(req, makeRes(), next);
+      requireScope("admin")(req, res, scopeNext);
+
+      expect(
+        (req as unknown as { apiKeyScopes?: string[] }).apiKeyScopes ?? [],
+      ).not.toContain("admin");
+      expect(scopeNext).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error: "Forbidden: API key lacks required scope 'admin'",
+        code: ErrorCode.FORBIDDEN,
+        requiredScope: "admin",
+      });
+    });
   });
 });
