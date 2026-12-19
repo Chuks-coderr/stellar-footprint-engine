@@ -247,9 +247,35 @@ export interface EstimateFeeOptions extends RequestOptions {
   extendTo?: number;
 }
 
-export interface EstimateFeeRequest extends EstimateFeeOptions {
-  xdr?: string;
-}
+export type EstimateFeeRequest =
+  | {
+      operationType?: "invoke";
+      cpuInsns: string;
+      memBytes: string;
+      xdr?: string;
+      network?: Network;
+    }
+  | {
+      operationType?: "invoke";
+      xdr: string;
+      cpuInsns?: string;
+      memBytes?: string;
+      network?: Network;
+    }
+  | {
+      operationType: "restore" | "extend";
+      xdr: string;
+      footprint?: FootprintInput;
+      extendTo?: number;
+      network?: Network;
+    }
+  | {
+      operationType: "restore" | "extend";
+      footprint: FootprintInput;
+      xdr?: string;
+      extendTo?: number;
+      network?: Network;
+    };
 
 export interface FeeEstimate {
   baseFee: string;
