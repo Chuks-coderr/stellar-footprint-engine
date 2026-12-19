@@ -453,13 +453,14 @@ export async function simulateTransaction(
     () => cache.get<SimulateResult>(cacheKey),
     { "cache.key": cacheKey, "cache.backend": cache.backend },
   );
+  const cacheTier = cache.backend === "memory" ? "memory" : "redis";
   if (cached) {
     const effectiveMaxLedgerAge = maxLedgerAge ?? MAX_LEDGER_DRIFT;
     let currentLedger: number | undefined;
     try {
       currentLedger = await getLatestLedger(network);
     } catch {
-      metrics.recordCacheHit("simulation");
+      metrics.recordCacheHit("simulation", cacheTier);
       return { ...cached, cacheHit: true };
     }
     if (
@@ -467,13 +468,13 @@ export async function simulateTransaction(
       currentLedger - cached.cachedAtLedger > effectiveMaxLedgerAge
     ) {
       await cache.delete(cacheKey);
-      metrics.recordCacheMiss("simulation");
+      metrics.recordCacheMiss("simulation", cacheTier);
     } else {
-      metrics.recordCacheHit("simulation");
+      metrics.recordCacheHit("simulation", cacheTier);
       return { ...cached, cacheHit: true };
     }
   } else {
-    metrics.recordCacheMiss("simulation");
+    metrics.recordCacheMiss("simulation", cacheTier);
   }
 
   const result = await singleflight.do<SimulateResult>(

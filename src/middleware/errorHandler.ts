@@ -5,6 +5,7 @@ import { Translations, getTranslations } from "../i18n";
 import { en } from "../i18n/en";
 import { ProblemDetails, ResponseEnvelope } from "../types";
 import { AppError } from "../utils/AppError";
+import { logger } from "../utils/logger";
 
 interface CircuitOpenError extends Error {
   circuitOpen: true;
@@ -40,12 +41,21 @@ function isCircuitOpenError(err: unknown): err is CircuitOpenError {
   );
 }
 
+function isValidHttpErrorStatus(statusCode: unknown): statusCode is number {
+  return (
+    typeof statusCode === "number" &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 400 &&
+    statusCode <= 599
+  );
+}
+
 function isAppError(err: unknown): err is AppErrorLike {
   return (
     typeof err === "object" &&
     err !== null &&
     typeof (err as AppErrorLike).message === "string" &&
-    typeof (err as AppErrorLike).statusCode === "number"
+    isValidHttpErrorStatus((err as AppErrorLike).statusCode)
   );
 }
 
@@ -91,6 +101,11 @@ export function errorHandler(
   res: Response,
   _next: NextFunction,
 ): void {
+  if (res.headersSent) {
+    _next(err);
+    return;
+  }
+
   const t = getTranslations(req.headers["accept-language"]);
 
   if (isPayloadTooLargeError(err)) {
@@ -146,17 +161,28 @@ export function errorHandler(
     return;
   }
 
-  const statusCode =
-    isAppError(err) && typeof err.statusCode === "number"
-      ? err.statusCode
-      : 500;
-  const rawMessage =
-    err instanceof Error && err.message ? err.message : "Internal server error";
+  const statusCode = isAppError(err) ? err.statusCode! : 500;
+  const isNonAppServerError = statusCode >= 500 && !(err instanceof AppError);
+
+  if (statusCode >= 500) {
+    const log = (res.locals["logger"] as typeof logger | undefined) ?? logger;
+    log.error(
+      { err, requestId: res.locals.requestId },
+      err instanceof Error && err.message ? err.message : "Internal server error",
+    );
+  }
+
+  const rawMessage = isNonAppServerError
+    ? en.INTERNAL_SERVER_ERROR
+    : err instanceof Error && err.message
+      ? err.message
+      : en.INTERNAL_SERVER_ERROR;
 
   const key = enValueToKey[rawMessage];
   const message = key ? (t[key] as string) : rawMessage;
-  const code =
-    isAppError(err) && err.code
+  const code = isNonAppServerError
+    ? ErrorCode.INTERNAL_SERVER_ERROR
+    : isAppError(err) && err.code
       ? err.code
       : getErrorCodeByMessage(rawMessage, statusCode);
 
@@ -166,7 +192,7 @@ export function errorHandler(
       type: `https://docs.stellarfootprint.org/errors/${code}`,
       title: titleForCode(code),
       status: statusCode,
-      detail: rawMessage,
+      detail: isNonAppServerError ? t.INTERNAL_SERVER_ERROR : rawMessage,
       instance: req.path ?? req.url ?? "/",
     } satisfies ProblemDetails);
     return;
