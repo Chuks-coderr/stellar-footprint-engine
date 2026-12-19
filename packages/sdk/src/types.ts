@@ -36,6 +36,8 @@ export interface StellarFootprintClientConfig {
   headers?: Record<string, string>;
   /** Custom fetch implementation (defaults to globalThis.fetch). */
   fetch?: typeof globalThis.fetch;
+  /** Enable conditional ETag / If-None-Match caching (default: true). */
+  etagCache?: boolean;
 }
 
 export interface AssetInfo {
@@ -154,6 +156,8 @@ export interface SimulateOptions {
   network?: Network;
   webhookUrl?: string;
   ledgerSequence?: number;
+  dryRun?: boolean;
+  maxLedgerAge?: number;
 }
 
 export interface SimulateResult {

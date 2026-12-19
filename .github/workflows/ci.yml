@@ -69,6 +69,39 @@ jobs:
           done
           cd docs/bruno && npx --yes @usebruno/cli run --env local
 
+  ts-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.x
+
+      - name: Install TS SDK dependencies
+        working-directory: packages/sdk
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Type-check TS SDK
+        working-directory: packages/sdk
+        run: pnpm run typecheck
+
+      - name: Test TS SDK
+        working-directory: packages/sdk
+        run: pnpm test
+
+      - name: Build TS SDK
+        working-directory: packages/sdk
+        run: pnpm run build
+
+      - name: Check package types (arethetypeswrong)
+        working-directory: packages/sdk
+        run: npx --yes @arethetypeswrong/cli --pack .
+
   helm:
     runs-on: ubuntu-latest
     steps:

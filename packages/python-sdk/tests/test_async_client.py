@@ -148,3 +148,35 @@ async def test_async_api_key_forwarded():
     assert route.called
     request = route.calls[0].request
     assert request.headers.get("x-api-key") == "async-key"
+
+
+@respx.mock
+async def test_async_etag_conditional_caching_returns_cached_on_304():
+    etag = '"async-etag-1"'
+    route = respx.post(f"{BASE}/api/v1/simulate").mock(
+        side_effect=[
+            httpx.Response(200, json=SIMULATE_RESPONSE, headers={"ETag": etag}),
+            httpx.Response(304, headers={"ETag": etag}),
+        ]
+    )
+
+    async with AsyncStellarFootprintClient(base_url=BASE) as client:
+        first = await client.simulate(xdr="AAABBB", network=Network.TESTNET)
+        second = await client.simulate(xdr="AAABBB", network=Network.TESTNET)
+
+    assert route.call_count == 2
+    assert route.calls[0].request.headers.get("if-none-match") is None
+    assert route.calls[1].request.headers.get("if-none-match") == etag
+    assert second.cost is not None
+    assert second.cost.cpu_insns == first.cost.cpu_insns
+
+
+@respx.mock
+async def test_async_etag_304_without_cache_raises():
+    respx.post(f"{BASE}/api/v1/simulate").mock(
+        return_value=httpx.Response(304)
+    )
+
+    async with AsyncStellarFootprintClient(base_url=BASE, etag_cache=False) as client:
+        with pytest.raises(StellarFootprintError, match="304"):
+            await client.simulate(xdr="AAABBB")

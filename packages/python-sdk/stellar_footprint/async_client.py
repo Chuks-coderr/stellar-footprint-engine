@@ -19,6 +19,7 @@ Usage::
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Dict, Optional
 
@@ -59,6 +60,7 @@ class AsyncStellarFootprintClient:
         api_key: Optional[str] = None,
         network: Network = Network.TESTNET,
         timeout: float = 30.0,
+        etag_cache: bool = True,
     ) -> None:
         self._base_url = (
             base_url
@@ -66,6 +68,9 @@ class AsyncStellarFootprintClient:
         ).rstrip("/")
         self._api_key = api_key or os.environ.get("SFE_API_KEY")
         self.network = network
+        self._etag_cache: Optional[Dict[str, Dict[str, Any]]] = (
+            {} if etag_cache else None
+        )
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             timeout=timeout,
@@ -188,21 +193,70 @@ class AsyncStellarFootprintClient:
         return headers
 
     async def _post(self, path: str, payload: Dict[str, Any]) -> Any:
+        cache_key = (
+            f"POST:{path}:{json.dumps(payload, sort_keys=True)}"
+            if self._etag_cache is not None
+            else None
+        )
+        cached = (
+            self._etag_cache.get(cache_key)
+            if self._etag_cache is not None and cache_key is not None
+            else None
+        )
+        req_headers = {"If-None-Match": cached["etag"]} if cached else None
         try:
-            resp = await self._client.post(path, json=payload)
+            resp = await self._client.post(path, json=payload, headers=req_headers)
         except httpx.RequestError as exc:
             raise StellarFootprintError(f"HTTP request failed: {exc}") from exc
-        return self._unwrap(resp)
+        result = self._unwrap(resp, cached=cached)
+        self._store_etag(cache_key, resp, result)
+        return result
 
     async def _get(self, path: str, params: Dict[str, str]) -> Any:
+        cache_key = (
+            f"GET:{path}:{json.dumps(params, sort_keys=True)}"
+            if self._etag_cache is not None
+            else None
+        )
+        cached = (
+            self._etag_cache.get(cache_key)
+            if self._etag_cache is not None and cache_key is not None
+            else None
+        )
+        req_headers = {"If-None-Match": cached["etag"]} if cached else None
         try:
-            resp = await self._client.get(path, params=params)
+            resp = await self._client.get(path, params=params, headers=req_headers)
         except httpx.RequestError as exc:
             raise StellarFootprintError(f"HTTP request failed: {exc}") from exc
-        return self._unwrap(resp)
+        result = self._unwrap(resp, cached=cached)
+        self._store_etag(cache_key, resp, result)
+        return result
+
+    def _store_etag(
+        self,
+        cache_key: Optional[str],
+        resp: httpx.Response,
+        result: Any,
+    ) -> None:
+        if self._etag_cache is None or cache_key is None:
+            return
+        if resp.status_code == 200:
+            etag = resp.headers.get("etag")
+            if etag:
+                self._etag_cache[cache_key] = {"etag": etag, "data": result}
 
     @staticmethod
-    def _unwrap(resp: httpx.Response) -> Any:
+    def _unwrap(
+        resp: httpx.Response,
+        cached: Optional[Dict[str, Any]] = None,
+    ) -> Any:
+        if resp.status_code == 304:
+            if cached is not None:
+                return cached["data"]
+            raise StellarFootprintError(
+                "Received 304 Not Modified with no cached response"
+            )
+
         try:
             body = resp.json()
         except Exception as exc:
