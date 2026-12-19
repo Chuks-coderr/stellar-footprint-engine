@@ -25,8 +25,43 @@ export interface TokenBucketStore {
   ): Promise<TokenBucketResult> | TokenBucketResult;
 }
 
+export interface InMemoryTokenBucketStoreOptions {
+  maxEntries?: number;
+}
+
+const DEFAULT_MAX_BUCKET_ENTRIES = 10_000;
+
 export class InMemoryTokenBucketStore implements TokenBucketStore {
   private readonly buckets = new Map<string, MemoryBucket>();
+  private readonly maxEntries: number;
+
+  constructor(options: InMemoryTokenBucketStoreOptions = {}) {
+    this.maxEntries =
+      typeof options.maxEntries === "number" &&
+      Number.isFinite(options.maxEntries) &&
+      options.maxEntries > 0
+        ? Math.floor(options.maxEntries)
+        : envInt("RATE_LIMIT_MAX_ENTRIES", DEFAULT_MAX_BUCKET_ENTRIES);
+  }
+
+  get size(): number {
+    return this.buckets.size;
+  }
+
+  clear(): void {
+    this.buckets.clear();
+  }
+
+  sweepExpired(nowMs: number = Date.now()): number {
+    let removed = 0;
+    for (const [key, bucket] of this.buckets.entries()) {
+      if (nowMs >= bucket.expiresAt) {
+        this.buckets.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
 
   consume(
     key: string,
@@ -35,10 +70,24 @@ export class InMemoryTokenBucketStore implements TokenBucketStore {
     cost = 1,
   ): TokenBucketResult {
     const { capacity, refillRatePerSec } = config;
+    const ttlMs = ttlMsFor(config);
     let bucket = this.buckets.get(key);
+
+    if (bucket && nowMs >= bucket.expiresAt) {
+      this.buckets.delete(key);
+      bucket = undefined;
+    }
+
     if (!bucket) {
-      bucket = { tokens: capacity, lastMs: nowMs };
-      this.buckets.set(key, bucket);
+      if (this.buckets.size >= this.maxEntries) {
+        this.sweepExpired(nowMs);
+        while (this.buckets.size >= this.maxEntries) {
+          const oldestKey = this.buckets.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.buckets.delete(oldestKey);
+        }
+      }
+      bucket = { tokens: capacity, lastMs: nowMs, expiresAt: nowMs + ttlMs };
     } else {
       const elapsedSec = Math.max(0, (nowMs - bucket.lastMs) / 1000);
       bucket.tokens = Math.min(
@@ -46,6 +95,9 @@ export class InMemoryTokenBucketStore implements TokenBucketStore {
         bucket.tokens + elapsedSec * refillRatePerSec,
       );
       bucket.lastMs = nowMs;
+      bucket.expiresAt = nowMs + ttlMs;
+      // Refresh LRU order.
+      this.buckets.delete(key);
     }
 
     let allowed = false;
@@ -175,9 +227,10 @@ return { allowed, tostring(tokens), nowMs }
 interface MemoryBucket {
   tokens: number;
   lastMs: number;
+  expiresAt: number;
 }
 
-const memoryBuckets = new Map<string, MemoryBucket>();
+const memoryBuckets = new InMemoryTokenBucketStore();
 
 /** Test hook: clear in-memory buckets. */
 export function __resetMemoryBucketsForTests(): void {

@@ -14,19 +14,111 @@ export interface CounterStore {
   delete(key: string): Promise<void>;
 }
 
-class InMemoryCounterStore implements CounterStore {
-  private readonly store = new Map<string, IpRecord>();
+export interface InMemoryCounterStoreOptions {
+  maxEntries?: number;
+  sweepIntervalMs?: number;
+}
 
-  async get(key: string): Promise<IpRecord | null> {
-    return this.store.get(key) ?? null;
+interface CounterEntry {
+  record: IpRecord;
+  expiresAt: number;
+}
+
+const DEFAULT_MAX_COUNTER_ENTRIES = 10_000;
+const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
+
+function resolveMaxCounterEntries(override?: number): number {
+  if (typeof override === "number" && Number.isFinite(override) && override > 0) {
+    return Math.floor(override);
+  }
+  const parsed = parseInt(process.env.COUNTER_STORE_MAX_ENTRIES || "", 10);
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_MAX_COUNTER_ENTRIES;
+}
+
+export class InMemoryCounterStore implements CounterStore {
+  private readonly store = new Map<string, CounterEntry>();
+  private readonly maxEntries: number;
+  private readonly sweepTimer?: NodeJS.Timeout;
+
+  constructor(options: InMemoryCounterStoreOptions = {}) {
+    this.maxEntries = resolveMaxCounterEntries(options.maxEntries);
+    const sweepIntervalMs =
+      options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
+
+    if (sweepIntervalMs > 0) {
+      this.sweepTimer = setInterval(() => {
+        this.sweepExpired();
+      }, sweepIntervalMs);
+      this.sweepTimer.unref();
+    }
   }
 
-  async set(key: string, record: IpRecord, _ttlMs: number): Promise<void> {
-    this.store.set(key, record);
+  get size(): number {
+    return this.store.size;
+  }
+
+  sweepExpired(now: number = Date.now()): number {
+    let removed = 0;
+    for (const [key, entry] of this.store.entries()) {
+      if (now >= entry.expiresAt) {
+        this.store.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  async get(key: string): Promise<IpRecord | null> {
+    const entry = this.store.get(key);
+    if (!entry) {
+      return null;
+    }
+
+    if (Date.now() >= entry.expiresAt) {
+      this.store.delete(key);
+      return null;
+    }
+
+    // Refresh LRU order.
+    this.store.delete(key);
+    this.store.set(key, entry);
+    return entry.record;
+  }
+
+  async set(key: string, record: IpRecord, ttlMs: number): Promise<void> {
+    if (ttlMs <= 0) {
+      this.store.delete(key);
+      return;
+    }
+
+    const now = Date.now();
+    const expiresAt = now + ttlMs;
+
+    if (this.store.has(key)) {
+      this.store.delete(key);
+    } else if (this.store.size >= this.maxEntries) {
+      this.sweepExpired(now);
+      while (this.store.size >= this.maxEntries) {
+        const oldestKey = this.store.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.store.delete(oldestKey);
+      }
+    }
+
+    this.store.set(key, { record, expiresAt });
   }
 
   async delete(key: string): Promise<void> {
     this.store.delete(key);
+  }
+
+  close(): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+    }
+    this.store.clear();
   }
 }
 

@@ -331,6 +331,8 @@ const defaultJsonParser = express.json({ limit: DEFAULT_BODY_LIMIT });
 
 const BATCH_ROUTE_PATTERN = /^\/api\/v1\/(simulate\/batch|batch)(\/|$)/i;
 
+app.use(contentTypeMiddleware);
+
 app.use((req, res, next) => {
   if (BATCH_ROUTE_PATTERN.test(req.path)) {
     batchJsonParser(req, res, next);
@@ -345,7 +347,6 @@ app.use(requestLogger);
 app.use(metricsMiddleware);
 app.use(timeoutMiddleware);
 app.use(bruteForceMiddleware);
-app.use(contentTypeMiddleware);
 app.use(httpCacheMiddleware);
 
 // Interactive API Playground (Scalar UI) & Swagger UI — development only

@@ -266,3 +266,30 @@ describe("token bucket — route coverage", () => {
     expect(res.headers["x-ratelimit-remaining"]).toBe("0");
   });
 });
+
+describe("token bucket — bounded memory (#325)", () => {
+  it("caps InMemoryTokenBucketStore size at maxEntries", () => {
+    const maxEntries = 50;
+    const store = new InMemoryTokenBucketStore({ maxEntries });
+    const config = { capacity: 5, refillRatePerSec: 1 };
+
+    for (let i = 0; i < maxEntries + 100; i++) {
+      store.consume(`ip-${i}`, config, 1_000);
+    }
+
+    expect(store.size).toBeLessThanOrEqual(maxEntries);
+  });
+
+  it("evicts idle buckets after ttlMsFor(config)", () => {
+    const store = new InMemoryTokenBucketStore({ maxEntries: 100 });
+    const config = { capacity: 1, refillRatePerSec: 1 };
+
+    store.consume("ip-stale", config, 1_000);
+    expect(store.size).toBe(1);
+
+    // ttlMsFor({ capacity: 1, refillRatePerSec: 1 }) is 61_000 ms
+    const removed = store.sweepExpired(1_000 + 61_001);
+    expect(removed).toBe(1);
+    expect(store.size).toBe(0);
+  });
+});
